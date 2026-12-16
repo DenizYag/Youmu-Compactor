@@ -1,0 +1,315 @@
+﻿using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+
+namespace YoumuCompactor;
+
+/// Neon-Designsystem: Farben, Schriften, Glow-Text, Formen, Steuerelemente.
+static class Theme
+{
+    public static readonly Color Bg = Color.FromArgb(9, 11, 24);
+    public static readonly Color Surface = Color.FromArgb(14, 18, 36);
+    public static readonly Color Surface2 = Color.FromArgb(20, 26, 50);
+    public static readonly Color Hover = Color.FromArgb(28, 36, 66);
+    public static readonly Color Line = Color.FromArgb(38, 48, 82);
+    public static readonly Color Text = Color.FromArgb(238, 242, 252);
+    public static readonly Color Mute = Color.FromArgb(140, 150, 186);
+    public static readonly Color Dim = Color.FromArgb(84, 94, 128);
+
+    public static readonly Color Cyan = Color.FromArgb(110, 232, 196);   // Geister-Jade
+    public static readonly Color Magenta = Color.FromArgb(255, 138, 188); // Kirschblüte
+    public static readonly Color Lime = Color.FromArgb(168, 238, 112);
+    public static readonly Color Amber = Color.FromArgb(255, 196, 61);
+    public static readonly Color Orange = Color.FromArgb(255, 128, 64);
+    public static readonly Color Red = Color.FromArgb(255, 96, 112);
+    public static readonly Color Violet = Color.FromArgb(160, 170, 255);
+
+    public static readonly Dictionary<string, Color> Sev = new()
+    {
+        ["ok"] = Lime, ["info"] = Mute, ["low"] = Violet, ["medium"] = Amber, ["high"] = Orange, ["critical"] = Red
+    };
+    public static readonly Dictionary<string, string> SevName = new()
+    {
+        ["critical"] = "KRITISCH", ["high"] = "HOCH", ["medium"] = "MITTEL", ["low"] = "GERING", ["info"] = "INFO", ["ok"] = "OK"
+    };
+
+    static string Pick(params string[] names)
+    {
+        using var fc = new InstalledFontCollection();
+        foreach (var n in names) if (fc.Families.Any(f => f.Name.Equals(n, StringComparison.OrdinalIgnoreCase))) return n;
+        return "Segoe UI";
+    }
+    public static readonly string UiFamily = Pick("Segoe UI Variable Text", "Segoe UI");
+    public static readonly string DisplayFamily = Pick("Segoe UI Variable Display", "Segoe UI");
+    public static readonly string MonoFamily = Pick("Cascadia Mono", "Consolas");
+    public static readonly string IconFamily = Pick("Segoe Fluent Icons", "Segoe MDL2 Assets");
+
+    public static Font Ui(float size, FontStyle s = FontStyle.Regular) => new(UiFamily, size, s);
+    public static Font Display(float size, FontStyle s = FontStyle.Bold) => new(DisplayFamily, size, s);
+    public static Font Mono(float size) => new(MonoFamily, size);
+    public static Font Icon(float size) => new(IconFamily, size);
+
+    public static Color A(Color c, int alpha) => Color.FromArgb(Math.Clamp(alpha, 0, 255), c);
+    public static Color Mix(Color a, Color b, double t) => Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+    public static Color ScoreColor(int s) => s >= 85 ? Lime : s >= 65 ? Amber : s >= 45 ? Orange : Red;
+
+    public static GraphicsPath Round(RectangleF r, float rad)
+    {
+        var p = new GraphicsPath();
+        if (rad <= 0) { p.AddRectangle(r); return p; }
+        float d = rad * 2;
+        p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure(); return p;
+    }
+
+    public static void Hq(Graphics g)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+    }
+
+    /// Neon-Schrift: weicher Lichthof + heller Kern.
+    public static void GlowText(Graphics g, string s, Font f, Color c, PointF at, int glow = 6, StringFormat sf = null)
+    {
+        if (string.IsNullOrEmpty(s)) return;
+        using var path = new GraphicsPath();
+        float em = g.DpiY * f.SizeInPoints / 72f;
+        path.AddString(s, f.FontFamily, (int)f.Style, em, at, sf ?? StringFormat.GenericTypographic);
+        var old = g.SmoothingMode; g.SmoothingMode = SmoothingMode.AntiAlias;
+        for (int i = glow; i >= 1; i--)
+        {
+            using var pen = new Pen(A(c, (int)(26 * (1 - (i - 1) / (double)glow)) + 4), i * 2) { LineJoin = LineJoin.Round };
+            g.DrawPath(pen, path);
+        }
+        using var b = new SolidBrush(Mix(c, Color.White, 0.25));
+        g.FillPath(b, path);
+        g.SmoothingMode = old;
+    }
+
+    public static SizeF Measure(Graphics g, string s, Font f) => g.MeasureString(s, f, PointF.Empty, StringFormat.GenericTypographic);
+
+    public static void GlowLine(Graphics g, PointF a, PointF b, Color c, float w)
+    {
+        for (int i = 4; i >= 1; i--) { using var p = new Pen(A(c, 22), w + i * 3) { StartCap = LineCap.Round, EndCap = LineCap.Round }; g.DrawLine(p, a, b); }
+        using var core = new Pen(c, w) { StartCap = LineCap.Round, EndCap = LineCap.Round }; g.DrawLine(core, a, b);
+    }
+
+    /// Fortschrittsbalken mit Neon-Verlauf.
+    public static void Bar(Graphics g, RectangleF r, double pct, Color a, Color b, bool glow = true)
+    {
+        using (var bg = Round(r, r.Height / 2)) using (var br = new SolidBrush(Surface2)) g.FillPath(br, bg);
+        if (pct <= 0) return;
+        var w = (float)Math.Max(r.Height, r.Width * Math.Min(1, pct));
+        var fr = new RectangleF(r.X, r.Y, w, r.Height);
+        if (glow)
+            for (int i = 3; i >= 1; i--)
+            {
+                var gr = RectangleF.Inflate(fr, i * 2, i * 2);
+                using var gp = Round(gr, gr.Height / 2); using var gb = new SolidBrush(A(b, 16)); g.FillPath(gb, gp);
+            }
+        using var p = Round(fr, r.Height / 2);
+        using var lg = new LinearGradientBrush(new RectangleF(r.X - 1, r.Y, r.Width + 2, r.Height), a, b, 0f);
+        g.FillPath(lg, p);
+    }
+
+    public static string Fmt(long b) => b >= 1L << 30 ? $"{b / (double)(1L << 30):0.0} GB" : $"{b / (double)(1 << 20):0} MB";
+    public static string Dur(double sec) => sec >= 60 ? $"{(int)sec / 60}:{(int)sec % 60:00} min" : $"{Math.Max(1, (int)Math.Round(sec))} s";
+
+    // ---------------------------------------------------------------- dunkle, gezeichnete ListView
+    public static void Style(ListView lv, int rowHeight = 30)
+    {
+        lv.OwnerDraw = true; lv.View = View.Details; lv.FullRowSelect = true; lv.HideSelection = false;
+        lv.BackColor = Surface; lv.ForeColor = Text; lv.BorderStyle = BorderStyle.None; lv.Font = Ui(9.5f);
+        // Zeilenhöhe über leere ImageList
+        lv.SmallImageList = new ImageList { ImageSize = new Size(1, rowHeight) };
+        typeof(Control).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(lv, true);
+        lv.DrawColumnHeader += (_, e) =>
+        {
+            using var bg = new SolidBrush(Bg); e.Graphics.FillRectangle(bg, e.Bounds);
+            using var f = Ui(8f, FontStyle.Bold);
+            Txt.Draw(e.Graphics, e.Header!.Text.ToUpperInvariant(), f, Rectangle.Inflate(e.Bounds, -10, 0), Mute, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+            using var pen = new Pen(Line); e.Graphics.DrawLine(pen, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+        };
+        lv.DrawItem += (_, e) => { };
+        lv.DrawSubItem += (_, e) =>
+        {
+            var g = e.Graphics; var it = e.Item!;
+            bool sel = it.Selected;
+            var row = new Rectangle(e.Bounds.X, e.Bounds.Y, e.Bounds.Width, e.Bounds.Height);
+            using (var bg = new SolidBrush(sel ? Hover : (e.ItemIndex % 2 == 0 ? Surface : Color.FromArgb(13, 18, 26)))) g.FillRectangle(bg, row);
+            var rect = Rectangle.Inflate(row, -10, 0);
+            if (e.ColumnIndex == 0)
+            {
+                if (sel) { using var nb = new SolidBrush(Cyan); g.FillRectangle(nb, row.X, row.Y + 4, 3, row.Height - 8); }
+                if (lv.CheckBoxes)
+                {
+                    var cb = new Rectangle(row.X + 4, row.Y + (row.Height - 16) / 2, 16, 16);
+                    Hq(g);
+                    using var cp = Round(cb, 4);
+                    if (it.Checked)
+                    {
+                        using var fb = new SolidBrush(Cyan); g.FillPath(fb, cp);
+                        using var tick = new Pen(Bg, 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+                        g.DrawLines(tick, new[] { new PointF(cb.X + 4, cb.Y + 8.5f), new PointF(cb.X + 7, cb.Y + 11.5f), new PointF(cb.X + 12.5f, cb.Y + 5) });
+                    }
+                    else { using var bp = new Pen(Dim, 1.4f); g.DrawPath(bp, cp); }
+                    rect = new Rectangle(cb.Right + 10, row.Y, row.Right - cb.Right - 14, row.Height);
+                }
+            }
+            var sub = e.SubItem!;
+            var col = e.ColumnIndex == 0 ? it.ForeColor : sub.ForeColor;
+            var font = e.ColumnIndex == 0 ? it.Font : sub.Font;
+            Txt.Draw(g, sub.Text, font, rect, col, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        };
+
+        lv.ItemChecked += (_, _) => lv.Invalidate();
+        lv.Resize += (_, _) => lv.Invalidate();
+        lv.HandleCreated += (_, _) => SetWindowTheme(lv.Handle, "DarkMode_ItemsView", null);
+    }
+
+    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int SetWindowTheme(IntPtr h, string app, string id);
+
+    /// Erste Spalte füllt die Breite, keine horizontale Scrollleiste.
+    public static void FillFirstColumn(ListView lv)
+    {
+        void Fit() { if (lv.Columns.Count == 0) return; int rest = 0; for (int i = 1; i < lv.Columns.Count; i++) rest += lv.Columns[i].Width; lv.Columns[0].Width = Math.Max(120, lv.ClientSize.Width - rest - 2); }
+        lv.Resize += (_, _) => Fit(); lv.HandleCreated += (_, _) => Fit();
+    }
+
+    public static void StyleText(TextBox t, bool mono = true)
+    {
+        t.BackColor = Surface; t.ForeColor = Mute; t.BorderStyle = BorderStyle.None;
+        t.Font = mono ? Mono(9.5f) : Ui(9.5f);
+    }
+}
+
+/// Gezeichneter Button: Neon-Umrandung, Hover-Glow, abgerundet.
+class NeonButton : Control
+{
+    public bool Primary { get; set; }
+    public Color Accent { get; set; } = Theme.Cyan;
+    public string Glyph { get; set; }
+    bool hover, down;
+
+    public NeonButton(string text, bool primary = false)
+    {
+        Text = text; Primary = primary;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+        Cursor = Cursors.Hand; Height = 38; Font = Theme.Ui(9.5f, FontStyle.Bold); BackColor = Color.Transparent;
+        Margin = new Padding(0, 0, 10, 0);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; Theme.Hq(g);
+        g.Clear(Parent?.BackColor ?? Theme.Bg);
+        var r = new RectangleF(3.5f, 3.5f, Width - 7, Height - 7);
+        var acc = Enabled ? Accent : Theme.Dim;
+        using var path = Theme.Round(r, 8);
+        if (Primary && Enabled)
+        {
+            for (int i = hover ? 4 : 2; i >= 1; i--) { using var gp = new Pen(Theme.A(acc, 30), i * 2.2f); g.DrawPath(gp, path); }
+            using var fill = new LinearGradientBrush(r, Theme.A(acc, down ? 90 : hover ? 70 : 48), Theme.A(Theme.Magenta, down ? 70 : hover ? 55 : 34), 0f);
+            g.FillPath(fill, path);
+            using var bp = new Pen(acc, 1.4f); g.DrawPath(bp, path);
+        }
+        else
+        {
+            using var fill = new SolidBrush(hover && Enabled ? Theme.Hover : Theme.Surface2); g.FillPath(fill, path);
+            using var bp = new Pen(hover && Enabled ? Theme.A(acc, 180) : Theme.Line, 1.2f); g.DrawPath(bp, path);
+        }
+        var fc = !Enabled ? Theme.Dim : Primary ? Color.White : hover ? acc : Theme.Text;
+        var textRect = Rectangle.Round(r);
+        if (!string.IsNullOrEmpty(Glyph))
+        {
+            using var gf = Theme.Icon(11f);
+            var gs = TextRenderer.MeasureText(Glyph, gf);
+            var ts = TextRenderer.MeasureText(Text, Font);
+            int total = gs.Width + ts.Width - 4, x0 = (int)(r.X + (r.Width - total) / 2);
+            Txt.Draw(g, Glyph, gf, new Rectangle(x0, (int)r.Y, gs.Width, (int)r.Height), Primary ? Color.White : acc, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            textRect = new Rectangle(x0 + gs.Width + 2, (int)r.Y, ts.Width + 4, (int)r.Height);
+            Txt.Draw(g, Text, Font, textRect, fc, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+        }
+        else Txt.Draw(g, Text, Font, textRect, fc, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
+    }
+}
+
+/// Umschalter (Ein/Aus) im Neon-Stil.
+class NeonToggle : Control
+{
+    bool on;
+    public bool Checked { get => on; set { on = value; Invalidate(); CheckedChanged?.Invoke(this, EventArgs.Empty); } }
+    public event EventHandler CheckedChanged;
+    public NeonToggle(string text) { Text = text; SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true); Cursor = Cursors.Hand; Height = 38; Font = Theme.Ui(9.5f); Width = TextRenderer.MeasureText(text, Font).Width + 64; }
+    protected override void OnClick(EventArgs e) { Checked = !Checked; base.OnClick(e); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; Theme.Hq(g); g.Clear(Parent?.BackColor ?? Theme.Bg);
+        var tr = new RectangleF(4, Height / 2f - 9, 36, 18);
+        using var p = Theme.Round(tr, 9);
+        using (var b = new SolidBrush(on ? Theme.A(Theme.Cyan, 70) : Theme.Surface2)) g.FillPath(b, p);
+        using (var pen = new Pen(on ? Theme.Cyan : Theme.Line, 1.2f)) g.DrawPath(pen, p);
+        var kx = on ? tr.Right - 16 : tr.X + 2;
+        using (var kb = new SolidBrush(on ? Theme.Cyan : Theme.Mute)) g.FillEllipse(kb, kx, tr.Y + 2, 14, 14);
+        Txt.Draw(g, Text, Font, new Rectangle(48, 0, Width - 48, Height), on ? Theme.Text : Theme.Mute, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+    }
+}
+
+/// Eigener Dialog im App-Design statt Windows-MessageBox.
+class NeonDialog : Form
+{
+    public static bool Ask(IWin32Window owner, string title, string body, string yes = "OK", string no = "Abbrechen", Color? accent = null)
+    {
+        using var d = new NeonDialog(title, body, yes, no, accent ?? Theme.Cyan);
+        return d.ShowDialog(owner) == DialogResult.OK;
+    }
+    public static void Info(IWin32Window owner, string title, string body) => Ask(owner, title, body, "OK", null);
+
+    NeonDialog(string title, string body, string yes, string no, Color accent)
+    {
+        FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
+        BackColor = Theme.Surface; ForeColor = Theme.Text; Font = Theme.Ui(10f); KeyPreview = true;
+        Padding = new Padding(28, 24, 28, 22);
+        var bodyFont = Theme.Ui(10f);
+        var sz = TextRenderer.MeasureText(body, bodyFont, new Size(520, 0), TextFormatFlags.WordBreak);
+        Width = 600; Height = Math.Min(720, sz.Height + 170);
+        var head = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Theme.Surface };
+        head.Paint += (_, e) => { Theme.Hq(e.Graphics); using var f = Theme.Display(14f); Theme.GlowText(e.Graphics, title, f, accent, new PointF(0, 4), 5); };
+        var txt = new TextBox { Text = body.Replace("\r\n", "\n").Replace("\n", "\r\n"), Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = sz.Height > 520 ? ScrollBars.Vertical : ScrollBars.None, TabStop = false };
+        Theme.StyleText(txt, false); txt.ForeColor = Theme.Text; txt.Font = bodyFont;
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 46, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Surface, Padding = new Padding(0, 6, 0, 0) };
+        var by = new NeonButton(yes, true) { Width = Math.Max(130, TextRenderer.MeasureText(yes, Theme.Ui(9.5f, FontStyle.Bold)).Width + 40), Accent = accent, Margin = new Padding(10, 0, 0, 0) };
+        by.Click += (_, _) => { DialogResult = DialogResult.OK; Close(); };
+        bar.Controls.Add(by);
+        if (no != null) { var bn = new NeonButton(no) { Width = 130, Margin = new Padding(0) }; bn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); }; bar.Controls.Add(bn); }
+        Controls.Add(txt); Controls.Add(bar); Controls.Add(head);
+        KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); } else if (e.KeyCode == Keys.Enter) { DialogResult = DialogResult.OK; Close(); } };
+        Shown += (_, _) => by.Focus();
+        Win.Round(this);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        using var p = new Pen(Theme.A(Theme.Cyan, 90)); e.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+    }
+}
+
+/// TextRenderer ohne »&«-Kürzel (sonst wird »Speicher & Laufwerke« zu »Speicher_Laufwerke«).
+static class Txt
+{
+    const TextFormatFlags NP = TextFormatFlags.NoPrefix;
+    public static void Draw(IDeviceContext g, string s, Font f, Point p, Color c) => TextRenderer.DrawText(g, s, f, p, c, NP);
+    public static void Draw(IDeviceContext g, string s, Font f, Rectangle r, Color c) => TextRenderer.DrawText(g, s, f, r, c, NP | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+    public static void Draw(IDeviceContext g, string s, Font f, Rectangle r, Color c, TextFormatFlags fl) => TextRenderer.DrawText(g, s, f, r, c, fl | NP);
+    public static void Draw(IDeviceContext g, string s, Font f, Point p, Color c, TextFormatFlags fl) => TextRenderer.DrawText(g, s, f, p, c, fl | NP);
+}

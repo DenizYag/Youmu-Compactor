@@ -1,0 +1,97 @@
+﻿# Klartext-Schicht: macht aus jedem Fund eine einfache Aufgabe.
+# kind: auto   = erledigt das Tool, vorausgewählt
+#       plan   = Speicher neu ordnen, vorausgewählt
+#       ask    = deine Entscheidung (nicht vorausgewählt)
+#       manual = musst du selbst machen (mit Anleitung)
+#       info   = nur zur Info, in der einfachen Ansicht ausgeblendet
+#       kept   = von dir auf »Behalten« gesetzt
+
+$script:AskFix = '^(uninstall|startup-off|svc-manual|move-folder|remove-oldcopy|net-reset|hibernate-off|faststart-off|sfc|dism-restore|chkdsk|mouseaccel-off|powerplan|defender-fullscan|uac-default|uac-on|dupes-recycle|installers-recycle|pagefile-auto|winget)\b'
+$script:JunkApps = 'TikTok|Instagram|Facebook|Disney|Solitaire|BingNews|BingWeather|BingSearch|Clipchamp|MixedReality|FeedbackHub|GetHelp|SkypeApp|PowerAutomate|DevHome|ZuneVideo|ZuneMusic|Spotify|CandyCrush|Netflix|Xing|LinkedIn|Messenger|Prime ?Video|WhatsApp'
+
+$script:GroupText = @{
+    clean   = @('Datenmüll löschen', 'Zwischenspeicher von Browsern und Programmen, Temp-Dateien, Absturzberichte und Papierkorb. Programme legen das bei Bedarf selbst neu an.')
+    privacy = @('Werbung & Datensammlung in Windows abschalten', 'Werbung im Startmenü, auf dem Sperrbildschirm und in den Einstellungen, Bing in der Startmenü-Suche. Jederzeit über »Rückgängig« zurückholbar.')
+    appx    = @('Vorinstallierte Werbe-Apps entfernen', 'Apps, die Windows ungefragt mitbringt. Lassen sich im Microsoft Store jederzeit wieder installieren.')
+    appx2   = @('Weitere Microsoft-Apps entfernen', 'Microsoft-Apps, die manche nutzen (Outlook, To Do, Kontakte, Remotehilfe). Nur entfernen, wenn du sie nicht brauchst.')
+    debloat = @('Windows entschlacken', 'Schaltet Telemetrie, Copilot, Recall, Widgets, automatische Werbe-Apps sowie unnötige Hintergrunddienste, Aufgaben und Komponenten ab. Alles über »Rückgängig« zurückholbar.')
+    winupd  = @('Windows-Updates installieren', 'Sicherheits- und Treiber-Updates direkt von Microsoft.')
+}
+
+function Get-KeepList {
+    $f = Join-Path $Sync.Root 'keep.json'
+    if (-not (Test-Path $f)) { return @() }
+    try { return @([IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) | ConvertFrom-Json | ForEach-Object { $_ }) } catch { return @() }
+}
+
+function Set-SimpleView {
+    $keep = Get-KeepList
+    $plan = @($Sync.Data.PlanIds)
+    foreach ($f in $Sync.Findings) {
+        $fx = @($f.fixes)
+        $p = $fx | Where-Object { $_.id -notmatch '^(open|run|start-app):' } | Select-Object -First 1
+        $kind = $null; $grp = ''; $st = $f.title; $why = $f.rec; $todo = ''
+        $id = $f.id
+
+        switch -regex ($id) {
+            '^reboot$' { $kind = 'manual'; $st = 'PC neu starten'; $todo = 'Windows wartet auf einen Neustart, um Updates abzuschließen. Danach laufen auch alle Prüfungen vollständig.' }
+            '^bdo-crc$' {
+                $kind = 'manual'; $st = 'Black Desert repariert immer wieder Spieldateien'
+                $todo = "Die Laufwerke sind gesund – meist steckt der Arbeitsspeicher dahinter.`n1. Im BIOS »XMP« (Extreme Memory Profile) testweise auf »Disabled« stellen.`n2. Eine Woche normal spielen.`n3. Kommt die Meldung nicht mehr, läuft der RAM mit XMP instabil. Dann XMP aus lassen oder mit etwas weniger Takt betreiben.`nXMP hat nichts mit Emulatoren zu tun – dafür ist »SVM Mode« zuständig, der bleibt an."
+            }
+            '^ram-xmp$' { $kind = 'manual'; $st = 'Arbeitsspeicher läuft langsamer als möglich (XMP aus)'; $todo = "$($f.rec)`n$($Sync.Data.XmpHow)" }
+            '^bios-overview$' { $kind = 'report'; $st = $f.title; $todo = $f.detail }
+            '^bios-old$' { $kind = 'manual'; $st = 'BIOS aktualisieren'; $todo = $f.rec }
+            '^pcie-width$' { $kind = 'manual'; $st = 'Grafikkarte richtig einstecken'; $todo = $f.rec }
+            '^hvci$' { $kind = 'ask'; $st = 'Speicherintegrität ausschalten (mehr FPS)' }
+            '^bios-rebar$' { $st = 'Resizable BAR einschalten (mehr FPS)' }
+            '^bios-svm$' { $st = 'Virtualisierung im BIOS einschalten' }
+            '^cooling$' { $st = 'Kühlung verbessern' }
+            '^drv-gpu$' { $st = 'Grafiktreiber aktualisieren'; $why = $f.title + '. Neue Treiber bringen oft mehr FPS und weniger Abstürze.' }
+            '^drv-generic-' { $st = ($f.title -replace '^Windows-Standardtreiber für (.*)$', 'Richtigen Treiber für »$1« installieren'); $todo = 'Windows nutzt hier nur einen Notfall-Treiber. Den passenden Treiber von der Herstellerseite des Mainboards/Geräts installieren.' }
+            '^uac$' { $st = 'Sicherheitsabfrage für Systemänderungen einschalten'; $why = 'Gerade darf jedes Programm ohne Rückfrage Systemänderungen machen – auch Schadsoftware. Danach fragt Windows kurz nach, wie auf jedem normalen PC.' }
+            '^restore$' { $kind = 'auto'; $st = 'Wiederherstellungspunkte einschalten'; $why = 'Damit lässt sich Windows nach einem missglückten Update oder Treiber auf einen funktionierenden Stand zurücksetzen.' }
+            '^(winupdate|drv-wu)$' { $grp = 'winupd' }
+            '^updates$' { $kind = 'auto'; $st = ($f.title -replace '(\d+) Programme haben Updates', '$1 Programme aktualisieren'); $why = 'Neueste Versionen über winget, still im Hintergrund. Offene Programme werden dabei eventuell kurz geschlossen.' }
+            '^unused-(?!E$|F$|[A-Z]$)' {
+                $n = $f.title -replace '^Ungenutzt: ', '' -replace ' – .*$', ''
+                $st = "$n deinstallieren"; $why = (($f.title -replace '^.* – ', '') + '.') -replace '^n', 'N'
+            }
+            '^svc-(?!count)' { $st = ($f.title -replace '^Dienst: (.*)$', 'Dienst »$1« nur bei Bedarf starten'); $why = 'Läuft sonst ständig im Hintergrund. Startet weiterhin, sobald das Programm ihn braucht.' }
+            '^st-' { $st = ($f.title -replace '^Autostart: (.*)$', '$1 nicht mehr mit Windows starten'); $why = 'Das Programm lässt sich weiterhin ganz normal öffnen. Was du täglich brauchst: auf »Behalten« setzen.' }
+            '^secureboot$' { $kind = 'manual'; $st = 'Secure Boot ist aus'; $todo = 'Nur wichtig, wenn ein Spiel es verlangt (z. B. Valorant, neuere Call of Duty / Battlefield). Einschalten im BIOS: »CSM Support« auf Disabled, dann »Secure Boot« auf Enabled. Wenn du es nicht brauchst: »Behalten«.' }
+            '^av-excl$' { $kind = 'manual'; $st = 'Ausnahmen im Virenschutz prüfen'; $todo = 'Schau, ob du jede Ausnahme selbst angelegt hast. Schadsoftware trägt sich dort gern ein. Unbekannte Einträge entfernen.' }
+            '^disk-\d+$' { if ($f.sev -eq 'ok' -or $f.sev -eq 'info') { $kind = 'info'; break }; $kind = 'manual'; $st = ($f.title -replace '^Laufwerk (.+?) \(.*?([A-Z]):\).*$', 'Alte Festplatte $2: ($1)'); $todo = 'Diese Festplatte nur als Ablage für Dinge nutzen, die man neu laden kann (Spiele, Downloads). Wichtige Dateien nie nur dort speichern.' }
+            '^av-full$' { $kind = 'ask'; $st = 'Vollständigen Virenscan starten'; $why = 'Läuft im Hintergrund, du kannst normal weiterarbeiten.' }
+            '^dl-installers$' { $st = 'Alte Installationsdateien aus »Downloads« löschen'; $why = ($f.title -replace '^(\d+).*\((.*)\)$', '$1 Setup-Dateien und Archive ($2). Sie landen im Papierkorb.') }
+            '^dupes$' { $kind = 'ask'; $st = 'Doppelte Dateien löschen'; $why = 'Von jeder Datei bleibt eine Kopie, der Rest wandert in den Papierkorb.' }
+            '^path$' { $kind = 'auto'; $st = 'Kaputte Einträge in der PATH-Variable entfernen'; $why = 'Verweise auf Ordner, die es nicht mehr gibt. Ein Backup wird angelegt.' }
+            '^(tw-debloat-|debloat-)' { $grp = 'debloat' }
+            '^tw-privacy-' { $grp = 'privacy' }
+            '^tw-security-autoplay$' { $kind = 'auto'; $st = 'Automatische Wiedergabe für USB-Sticks abschalten'; $why = 'Verhindert, dass ein fremder USB-Stick beim Einstecken etwas startet.' }
+            '^tw-comfort-storage-sense$' { $kind = 'auto'; $st = 'Automatisches Aufräumen einschalten'; $why = 'Windows leert dann regelmäßig Temp-Dateien und den Papierkorb (Dateien älter als 30 Tage).' }
+            '^(clean-(?!total)|recycle$)' { $grp = 'clean' }
+            '^appx-' { $grp = $(if ($id -match $script:JunkApps) { 'appx' } else { 'appx2' }) }
+            '^plan$' { $kind = 'plansum' }
+            '^plan-' { $kind = 'plan' }
+            '^(game-old-|kf-)' { if ($plan.Count) { $kind = 'info' } }
+            '^(vol-[A-Z]|unused-[A-Z])$' { if ($plan.Count) { $kind = 'info' } }
+            '^(tasks|svc-count|procs|progs|prog-dups|layout|use-[A-Z]|bigfiles|games|drv-overview|drv-old|sys-errors|app-crash|app-hang|stress|vfx|anticheat|hosts|bitlocker|bios|clean-total|dl-old|cpu-temp|winsxs|dism|fscheck|unused|upd-.*)$' { $kind = 'info' }
+        }
+
+        if (-not $kind) {
+            if ($f.sev -eq 'ok') { $kind = 'info' }
+            elseif ($grp) { $kind = $(if ($grp -eq 'appx2') { 'ask' } else { 'auto' }) }
+            elseif ($p) { $kind = $(if ($p.id -match $script:AskFix -or $p.confirm -or $p.risk -ne 'low') { 'ask' } else { 'auto' }) }
+            elseif ($f.sev -eq 'info') { $kind = 'info' }
+            else { $kind = 'manual' }
+        }
+        if ($kind -eq 'manual' -and -not $todo) { $todo = $f.rec }
+        if ($keep -contains $id) { $kind = 'kept'; $f.kept = $true }
+
+        $f.kind = $kind; $f.group = $grp; $f.stitle = $st; $f.swhy = $why; $f.todo = $todo
+        $f.pick = $(if ($p) { $p.id } else { '' })
+        $f.ready = [bool]($p -and $p.available)
+    }
+    $Sync.GroupText = $script:GroupText
+}

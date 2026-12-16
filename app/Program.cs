@@ -1,0 +1,42 @@
+﻿using System.Diagnostics;
+using System.Security.Principal;
+
+namespace YoumuCompactor;
+
+static class Program
+{
+    public static bool IsAdmin => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+
+    [STAThread]
+    static void Main(string[] args)
+    {
+        try
+        {
+            var la = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string oldDir = Path.Combine(la, "PCOptimizer"), newDir = Path.Combine(la, "YoumuCompactor");
+            if (Directory.Exists(oldDir) && !Directory.Exists(newDir))
+            {
+                Directory.CreateDirectory(newDir);
+                foreach (var f in Directory.GetFiles(oldDir, "*.json")) File.Copy(f, Path.Combine(newDir, Path.GetFileName(f)));
+                if (Directory.Exists(Path.Combine(oldDir, "reports"))) { Directory.CreateDirectory(Path.Combine(newDir, "reports")); foreach (var f in Directory.GetFiles(Path.Combine(oldDir, "reports"))) File.Copy(f, Path.Combine(newDir, "reports", Path.GetFileName(f))); }
+            }
+        }
+        catch { }
+        if (args.Length == 2 && args[0] == "--make-icon") { IconArt.WriteIco(args[1]); using var b = IconArt.Render(256); b.Save(Path.ChangeExtension(args[1], ".png")); return; }
+
+        // Ohne Adminrechte einmal neu starten und nachfragen (ablehnen = eingeschränkter Modus)
+        if (!IsAdmin && !args.Contains("--noadmin"))
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--elevated") { UseShellExecute = true, Verb = "runas" });
+                return;
+            }
+            catch { /* UAC abgelehnt */ }
+        }
+
+        ApplicationConfiguration.Initialize();
+        Application.SetColorMode(SystemColorMode.Dark);
+        Application.Run(new MainForm());
+    }
+}
