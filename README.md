@@ -1,4 +1,4 @@
-<p align="center"><img src="app/app.png" width="96" alt="Kiri"></p>
+<p align="center"><img src="app/app.png" width="96" alt="Youmu Compactor"></p>
 
 # Youmu Compactor
 
@@ -8,7 +8,7 @@ Ein Scan, dann sagt dir das Tool in normalen Worten, was los ist:
 so viel Müll, so viele falsch abgelegte Dateien, so viele veraltete Programme und Treiber.
 Ein Klick auf **Probleme beheben**, und es erledigt den Rest. Was es nicht selbst kann, erklärt es dir Schritt für Schritt.
 
-Kiri, der kleine Gartengeist unten links, gibt dir dabei Tipps.
+Eine kleine Chibi-Youmu unten links gibt dir dabei Tipps per Sprechblase.
 
 ## Was es macht
 
@@ -32,8 +32,10 @@ dotnet publish -c Release -o ../dist
 
 Dann `dist/Youmu-Compactor.exe` starten (als Admin, damit alles geht).
 
+Die Chibi-Figur ist nicht im Repo (Fan-Art gehört ihren Zeichnern). Leg ein eigenes freigestelltes PNG als `app/assets/youmu.png` ab (wird beim Bauen eingebettet) oder als `%LOCALAPPDATA%\YoumuCompactor\mascot.png`.
+
 ## Lizenz
 
 [PolyForm Noncommercial 1.0.0](LICENSE) – privat nutzen und anpassen ja, verkaufen oder als eigenes ausgeben nein.
 
-Der Name ist eine kleine Hommage an Touhou Project. Kiri ist eine eigene Figur; das Projekt hat nichts mit Team Shanghai Alice zu tun.
+Fan-Projekt zu Touhou Project – nicht verbunden mit Team Shanghai Alice. Youmu Konpaku © ZUN / Team Shanghai Alice.

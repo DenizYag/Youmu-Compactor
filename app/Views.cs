@@ -217,12 +217,8 @@ class OverviewView : PaintedControl
         }
     }
 
-    static void Card(Graphics g, RectangleF r, Color border, bool hover = false)
-    {
-        using var p = Theme.Round(r, 12);
-        using (var b = new SolidBrush(hover ? Theme.Surface2 : Theme.Surface)) g.FillPath(b, p);
-        using var pen = new Pen(border, 1.2f); g.DrawPath(pen, p);
-    }
+    static void Card(Graphics g, RectangleF r, Color border, bool hover = false) => Theme.Glass(g, r, 12, border == Theme.Line ? Theme.Mute : Color.FromArgb(255, border), hover);
+
 }
 
 /// Filter-Chips (Bereiche).

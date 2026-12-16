@@ -23,6 +23,44 @@ static class Theme
     public static readonly Color Red = Color.FromArgb(255, 96, 112);
     public static readonly Color Violet = Color.FromArgb(160, 170, 255);
 
+    /// Kristallglas-Fläche: dunkles Glas, heller Lichtreflex oben, feine Kante, kleine Facette rechts oben.
+    public static void Glass(Graphics g, RectangleF r, float radius, Color accent, bool hover = false)
+    {
+        using var p = Round(r, radius);
+        using (var b = new System.Drawing.Drawing2D.LinearGradientBrush(r, A(Surface2, 250), A(Surface, 250), 90f)) g.FillPath(b, p);
+        var hr = new RectangleF(r.X + 1, r.Y + 1, r.Width - 2, Math.Max(2, r.Height * 0.45f));
+        using (var hp = Round(hr, radius))
+        using (var hb = new System.Drawing.Drawing2D.LinearGradientBrush(hr, Color.FromArgb(hover ? 30 : 20, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f)) g.FillPath(hb, hp);
+        using (var pen = new System.Drawing.Drawing2D.LinearGradientBrush(r, A(accent, hover ? 200 : 120), A(Magenta, hover ? 120 : 50), 35f))
+        using (var pp = new Pen(pen, 1.2f)) g.DrawPath(pp, p);
+        float f = Math.Min(14, r.Height * 0.3f);
+        using var fp = new Pen(A(Color.White, hover ? 90 : 50), 1f);
+        g.DrawLine(fp, r.Right - radius - f, r.Y + 1.5f, r.Right - 1.5f, r.Y + radius + f * 0.4f);
+    }
+
+    /// Ein paar schwebende Kirschblütenblätter als Hintergrund-Deko.
+    public static void Petals(Graphics g, RectangleF area, float time, int count)
+    {
+        var st = g.Save();
+        for (int i = 0; i < count; i++)
+        {
+            float seed = i * 97.31f;
+            float fx = (float)((Math.Sin(seed) * 0.5 + 0.5)), speed = 6f + (i % 3) * 3f;
+            float y = area.Y + ((seed * 13 + time * speed * 10) % (area.Height + 40)) - 20;
+            float x = area.X + fx * area.Width + (float)Math.Sin(time * 0.8 + i) * 10;
+            float s = 5 + (i % 3) * 2;
+            g.TranslateTransform(x, y); g.RotateTransform((time * 40 + i * 50) % 360);
+            using (var pb = new SolidBrush(A(Magenta, 26 + (i % 3) * 10)))
+            using (var pp = new System.Drawing.Drawing2D.GraphicsPath())
+            {
+                pp.AddBezier(0, -s, s * 0.9f, -s * 0.5f, s * 0.6f, s * 0.7f, 0, s);
+                pp.AddBezier(0, s, -s * 0.6f, s * 0.7f, -s * 0.9f, -s * 0.5f, 0, -s);
+                g.FillPath(pb, pp);
+            }
+            g.ResetTransform(); g.Restore(st); st = g.Save();
+        }
+        g.Restore(st);
+    }
     public static readonly Dictionary<string, Color> Sev = new()
     {
         ["ok"] = Lime, ["info"] = Mute, ["low"] = Violet, ["medium"] = Amber, ["high"] = Orange, ["critical"] = Red

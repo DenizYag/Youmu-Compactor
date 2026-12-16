@@ -37,7 +37,7 @@ public class MainForm : Form
 
     readonly TitleBar title;
     readonly NavBar nav = new();
-    readonly Mascot kiri = new();
+    readonly Mascot youmu = new();
     readonly Panel host = new() { Dock = DockStyle.Fill, BackColor = Theme.Bg };
     readonly OverviewView overview = new() { Dock = DockStyle.Fill };
     readonly ScanView scanView = new() { Dock = DockStyle.Fill };
@@ -111,8 +111,8 @@ public class MainForm : Form
         });
         nav.Navigate += ShowPage;
         nav.Footer = "";
-        nav.Controls.Add(kiri);
-        kiri.ContextTip = KiriContext;
+        nav.Controls.Add(youmu);
+        youmu.ContextTip = YoumuContext;
 
         // Übersicht
         overview.BtnScan.Click += (_, _) => StartScan();
@@ -143,7 +143,7 @@ public class MainForm : Form
 
     void ShowPage(string key)
     {
-        if (!busy && kiri != null) KiriPage(key);
+        if (!busy && youmu != null) YoumuPage(key);
         foreach (var (k, c) in pages) c.Visible = k == key;
         pages[key].BringToFront(); toast.BringToFront();
         nav.Selected = key; nav.Invalidate();
@@ -281,8 +281,8 @@ public class MainForm : Form
         }
     }
 
-    // ---------------------------------------------------------------- Kiri
-    string KiriBiosHint()
+    // ---------------------------------------------------------------- Youmu (Sprechblasen)
+    string YoumuBiosHint()
     {
         var b = findings.FirstOrDefault(f => f.Id == "bios-overview");
         if (b == null) return null;
@@ -290,28 +290,28 @@ public class MainForm : Form
         return bad.Count == 0 ? null : $"Im BIOS geht noch was: {string.Join(", ", bad.Take(3))}. Unter Aufgaben → »Dein System« steht genau, was du tun musst.";
     }
 
-    void KiriAfterScan()
+    void YoumuAfterScan()
     {
         int n = tasks.Count(t => t.WillRun), manual = tasks.Count(t => t.Kind == "manual");
-        if (n == 0 && manual == 0) { kiri.Say("Alles sauber! Ich hab nichts gefunden, was mich stört.", Mascot.Mood.Happy); return; }
+        if (n == 0 && manual == 0) { youmu.Say("Alles sauber! Ich hab nichts gefunden, was mich stört.", Mascot.Mood.Happy); return; }
         var s = n > 0 ? $"Ich hab {n} Sachen gefunden, die ich für dich erledigen kann. Klick einfach auf »Probleme beheben«!" : "";
         if (manual > 0) s += (s.Length > 0 ? " " : "") + $"{manual} Dinge musst du selbst machen – ich erklär dir, wie.";
-        kiri.Say(s, overall >= 80 ? Mascot.Mood.Happy : Mascot.Mood.Normal);
+        youmu.Say(s, overall >= 80 ? Mascot.Mood.Happy : Mascot.Mood.Normal);
     }
 
-    void KiriPage(string key)
+    void YoumuPage(string key)
     {
         switch (key)
         {
-            case "overview": if (findings.Count == 0) kiri.Say("Hi, ich bin Kiri! Klick auf »Scannen«, dann räume ich deinen PC mit dir auf."); break;
-            case "results": kiri.Say(KiriBiosHint() ?? "Klick auf eine Aufgabe, dann klappt sie auf. Haken weg = bleibt, wie es ist."); break;
-            case "sensors": kiri.Say("Hier siehst du live, wie warm dein PC ist. Über 85 °C beim Spielen? Dann Staub raus oder neue Wärmeleitpaste."); break;
-            case "undo": kiri.Say("Alles, was ich geändert hab, kannst du hier zurücknehmen. Keine Angst!"); break;
-            case "log": kiri.Say("Das ist mein Tagebuch – nur für Neugierige."); break;
+            case "overview": if (findings.Count == 0) youmu.Say("Hi, ich bin Youmu! Klick auf »Scannen«, dann räume ich deinen PC mit dir auf."); break;
+            case "results": youmu.Say(YoumuBiosHint() ?? "Klick auf eine Aufgabe, dann klappt sie auf. Haken weg = bleibt, wie es ist."); break;
+            case "sensors": youmu.Say("Hier siehst du live, wie warm dein PC ist. Über 85 °C beim Spielen? Dann Staub raus oder neue Wärmeleitpaste."); break;
+            case "undo": youmu.Say("Alles, was ich geändert hab, kannst du hier zurücknehmen. Keine Angst!"); break;
+            case "log": youmu.Say("Das ist mein Tagebuch – nur für Neugierige."); break;
         }
     }
 
-    string KiriContext() => busy ? "Ich arbeite noch … gleich fertig!" : KiriBiosHint();
+    string YoumuContext() => busy ? "Ich arbeite noch … gleich fertig!" : YoumuBiosHint();
 
     void SetBusy(bool b)
     {
@@ -338,10 +338,10 @@ public class MainForm : Form
         selected.Clear(); fixResults.Clear();
         scanView.Mode = "scan"; scanView.Steps.Clear(); scanView.Invalidate();
         ShowPage("scan");
-        kiri.Say("Ich schau mir jetzt alles an – Hardware, Laufwerke, Windows, BIOS. Lass den PC ruhig an, das dauert ein paar Minuten.", Mascot.Mood.Busy);
+        youmu.Say("Ich schau mir jetzt alles an – Hardware, Laufwerke, Windows, BIOS. Lass den PC ruhig an, das dauert ein paar Minuten.", Mascot.Mood.Busy);
         RunEngine("scan", () =>
         {
-            if (LoadReport()) { ShowPage("overview"); toast.Show($"Scan fertig  ·  Note {overall}", Theme.ScoreColor(overall)); KiriAfterScan(); }
+            if (LoadReport()) { ShowPage("overview"); toast.Show($"Scan fertig  ·  Note {overall}", Theme.ScoreColor(overall)); YoumuAfterScan(); }
             else { toast.Show("Scan fehlgeschlagen – siehe Protokoll", Theme.Red); ShowPage("log"); }
         });
     }
@@ -363,12 +363,12 @@ public class MainForm : Form
         scanView.Mode = "fix";
         scanView.Begin(steps.Select(x => x.Label).ToArray());
         ShowPage("scan");
-        kiri.Say($"Los geht's! Ich erledige {chosen.Count} Aufgaben. Spiele bitte solange zu lassen.", Mascot.Mood.Busy);
+        youmu.Say($"Los geht's! Ich erledige {chosen.Count} Aufgaben. Spiele bitte solange zu lassen.", Mascot.Mood.Busy);
         RunEngine("fix", () =>
         {
             LoadFixResults();
             int ok = fixResults.Values.Count(r => r.Ok), bad = fixResults.Count - ok;
-            kiri.Say(bad == 0 ? $"Fertig! {ok} Dinge erledigt. Dein PC ist jetzt ein ganzes Stück aufgeräumter." : $"{ok} erledigt, bei {bad} hat es gehakt. Klick die Aufgabe an – da steht, woran es lag.", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
+            youmu.Say(bad == 0 ? $"Fertig! {ok} Dinge erledigt. Dein PC ist jetzt ein ganzes Stück aufgeräumter." : $"{ok} erledigt, bei {bad} hat es gehakt. Klick die Aufgabe an – da steht, woran es lag.", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
             RefreshTaskStatus(); BuildTasks();
             var msg = $"{ok} erledigt" + (bad > 0 ? $", {bad} mit Fehler (steht bei der Aufgabe)" : "") + ".\n\nJetzt neu scannen, um den neuen Stand zu sehen?";
             if (NeonDialog.Ask(this, "Fertig", msg, "Neu scannen", "Später", bad > 0 ? Theme.Amber : Theme.Lime)) StartScan();
@@ -379,7 +379,7 @@ public class MainForm : Form
     // ---------------------------------------------------------------- Bericht laden
     void LoadLastReport()
     {
-        Shown += (_, _) => { if (findings.Count > 0) KiriAfterScan(); else KiriPage("overview"); };
+        Shown += (_, _) => { if (findings.Count > 0) YoumuAfterScan(); else YoumuPage("overview"); };
         if (File.Exists(Path.Combine(WorkDir, "report.json"))) LoadReport();
         else { overview.Headline = "BEREIT"; overview.When = "Noch kein Scan"; }
     }
