@@ -254,7 +254,17 @@ class ScanView : Control, Deco.IBackdrop
 
     // ---------------------------------------------------------------- Layout der Karten
     const int Head = 150, RowH = 30, DetH = 15, CardHead = 46, Gap = 16;
-    static int RowHOf(ScanStep s) => s.Detail.Length > 0 ? RowH + DetH : RowH;
+    // Fehlergründe fertiger Schritte werden vollständig umgebrochen (nie »…«), laufende Zwischenstände bleiben einzeilig
+    static readonly Font DetF = Theme.Ui(8f);
+    const TextFormatFlags DetWrap = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix;
+    static int DetHOf(ScanStep s, float cardW)
+    {
+        var det = s.Detail;
+        if (det.Length == 0) return 0;
+        if (!s.Done) return DetH;
+        return Math.Max(DetH, TextRenderer.MeasureText(det, DetF, new Size(Math.Max(40, (int)cardW - 62), 4000), DetWrap).Height + 3);
+    }
+    static int RowHOf(ScanStep s, float cardW) => RowH + DetHOf(s, cardW);
 
     List<(string Group, RectangleF R, List<int> Idx)> Cards()
     {
@@ -266,7 +276,7 @@ class ScanView : Control, Deco.IBackdrop
         foreach (var (g, idx) in groups)
         {
             int c = Array.IndexOf(colY, colY.Min());
-            var h = CardHead + idx.Sum(i => RowHOf(Steps[i])) + 12;
+            var h = CardHead + idx.Sum(i => RowHOf(Steps[i], cw)) + 12;
             res.Add((g, new RectangleF(28 + c * (cw + Gap), colY[c], cw, h), idx));
             colY[c] += h + Gap;
         }
@@ -279,7 +289,7 @@ class ScanView : Control, Deco.IBackdrop
         foreach (var (_, r, idx) in Cards())
         {
             int k = idx.IndexOf(i); if (k < 0) continue;
-            float y = r.Y + CardHead + idx.Take(k).Sum(j => RowHOf(Steps[j]));
+            float y = r.Y + CardHead + idx.Take(k).Sum(j => RowHOf(Steps[j], r.Width));
             if (y - scrollY > Height - 60) scrollY = (int)Math.Min(contentH - Height, y - Height / 2);
             if (y - scrollY < Head + 20) scrollY = Math.Max(0, (int)y - Head - 60);
         }
@@ -552,7 +562,7 @@ class ScanView : Control, Deco.IBackdrop
         foreach (var i in idx)
         {
             var s = Steps[i];
-            int rh = RowHOf(s);
+            int rh = RowHOf(s, r.Width);
             DrawIcon(g, new RectangleF(r.X + 18, y + 7, 16, 16), s.State, spin);
             var nameCol = s.State switch { 0 => Theme.Mute, 1 => Theme.Cyan, 3 => Theme.Amber, 4 => Theme.Orange, 5 => Theme.Mute, 6 => Theme.Violet, _ => Theme.Text };
             // rechts Platz für Zeit (und Balken) reservieren, Name davor mit »…« kürzen
@@ -588,7 +598,8 @@ class ScanView : Control, Deco.IBackdrop
             if (det.Length > 0)
             {
                 var dc = s.State switch { 3 => Theme.A(Theme.Amber, 210), 4 => Theme.A(Theme.Orange, 210), 6 => Theme.A(Theme.Violet, 220), 1 => Theme.A(Theme.Cyan, 200), _ => Theme.Mute };
-                Txt.Draw(g, det, df, new Rectangle((int)r.X + 44, (int)y + RowH - 7, (int)r.Width - 44 - 18, DetH + 2), dc, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.Top);
+                if (s.Done) Txt.Draw(g, det, DetF, new Rectangle((int)r.X + 44, (int)y + RowH - 7, (int)r.Width - 62, rh - RowH + 4), dc, DetWrap | TextFormatFlags.Top);
+                else Txt.Draw(g, det, df, new Rectangle((int)r.X + 44, (int)y + RowH - 7, (int)r.Width - 44 - 18, DetH + 2), dc, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.Top);
             }
             y += rh;
         }

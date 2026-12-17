@@ -46,49 +46,108 @@ function Get-FixExpectMs([string]$Id) {
 # winget-Fehler in Klartext. Ergebnis @{ State = ok|reboot|err; Reason }
 function Get-WingetReason([int]$Code, [string]$Out) {
     if ($Code -eq 0) { return @{ State = 'ok'; Reason = '' } }
+    # Jeder Grund: eine kurze Zeile, Ursache + was zu tun ist; der rohe Code steht am Ende in Klammern.
     $hex = '0x{0:X8}' -f $Code
     $o = "$Out"
     if ($hex -in '0x8A150109', '0x8A15010B') { return @{ State = 'reboot'; Reason = 'Neustart nötig, um das Update abzuschließen' } }
-    if ($hex -eq '0x8A15010D') { return @{ State = 'ok'; Reason = 'war schon aktuell' } }
-    if ($o -match '(?i)(installer failed with exit code|Installer.{0,40}Exitcode)\D{0,4}(-?\d+)') { return @{ State = 'err'; Reason = "Installer des Herstellers ist fehlgeschlagen (Code $($matches[2]))" } }
+    if ($hex -in '0x8A15010D', '0x8A150061') { return @{ State = 'ok'; Reason = 'war schon aktuell' } }
+    # Exitcode des Hersteller-Installers (MSI/EXE), steht in der winget-Ausgabe
+    if ($o -match '(?i)(installer failed with exit code|Installer.{0,40}Exitcode)\D{0,4}(-?\d+)') {
+        $ic = [int64]$matches[2]
+        if ($ic -in 3010, 1641) { return @{ State = 'reboot'; Reason = 'Neustart nötig, um das Update abzuschließen' } }
+        $why = Get-InstallerCodeText $ic
+        if (-not $why) { $why = 'Installer des Herstellers fehlgeschlagen – im Programm oder von der Herstellerseite aktualisieren' }
+        return @{ State = 'err'; Reason = "$why (Code $ic)" }
+    }
+    # HRESULT aus einem Windows-/MSI-Fehler (0x8007xxxx): den Windows-Code dahinter übersetzen
+    if (($Code -band 0xFFFF0000) -eq 0x80070000) {
+        $w = $Code -band 0xFFFF
+        if ($w -in 3010, 1641) { return @{ State = 'reboot'; Reason = 'Neustart nötig, um das Update abzuschließen' } }
+        $why = Get-InstallerCodeText $w
+        if ($why) { return @{ State = 'err'; Reason = "$why ($hex)" } }
+    }
+    $close = 'Programm läuft noch – schließen (auch im Infobereich unten rechts) und erneut versuchen'
     $map = @{
-        '0x8A15002B' = 'Kein passendes Update gefunden (installierte Version passt nicht oder ist unbekannt)'
-        '0x8A150056' = 'Das Programm läuft noch und muss vorher geschlossen werden'
-        '0x8A150101' = 'Das Programm läuft noch und muss vorher geschlossen werden'
-        '0x8A150111' = 'Das Programm läuft noch und muss vorher geschlossen werden'
-        '0x8A150103' = 'Eine Datei des Programms ist gerade in Benutzung – Programm schließen'
-        '0x8A150102' = 'Eine andere Installation läuft gerade – später erneut versuchen'
-        '0x8A150011' = 'Prüfsumme des Installers falsch (Hersteller hat die Datei geändert) – später erneut versuchen'
-        '0x8A150008' = 'Download fehlgeschlagen – Internetverbindung prüfen'
-        '0x8A150107' = 'Keine Netzwerkverbindung'
-        '0x8A150014' = 'Paket nicht gefunden'
-        '0x8A150017' = 'Paket nicht gefunden'
-        '0x8A150010' = 'Kein passender Installer für dieses System'
-        '0x8A150105' = 'Nicht genug Speicherplatz'
-        '0x8A150106' = 'Nicht genug Arbeitsspeicher'
-        '0x8A15010A' = 'Erst neu starten, dann erneut versuchen'
-        '0x8A15010C' = 'Installation wurde abgebrochen'
-        '0x8A15010E' = 'Eine neuere Version ist schon installiert'
-        '0x8A15010F' = 'Durch eine Richtlinie blockiert'
-        '0x8A150104' = 'Eine benötigte Komponente fehlt'
-        '0x8A150108' = 'Installer-Fehler – Hersteller-Support nötig'
-        '0x8A150114' = 'Dieses Programm lässt sich nicht per winget aktualisieren'
-        '0x8A150006' = 'Installer ließ sich nicht starten'
-        '0x8A150005' = 'Abgebrochen'
+        '0x8A150001' = 'Interner winget-Fehler – winget über den Microsoft Store (App-Installer) aktualisieren'
+        '0x8A150003' = 'winget-Befehl fehlgeschlagen – später erneut oder von der Herstellerseite aktualisieren'
+        '0x8A150005' = 'Vorgang wurde abgebrochen – erneut versuchen oder das Programm selbst aktualisieren lassen'
+        '0x8A150006' = 'Installer ließ sich nicht starten – im Programm oder von der Herstellerseite aktualisieren'
+        '0x8A150008' = 'Download fehlgeschlagen – Internetverbindung prüfen und erneut versuchen'
+        '0x8A15000F' = 'winget-Paketquelle defekt – Befehl »winget source reset --force« als Admin, dann erneut'
+        '0x8A150010' = 'Kein passender Installer für dieses Windows – von der Herstellerseite installieren'
+        '0x8A150011' = 'Prüfsumme des Installers falsch (Datei vom Hersteller geändert) – in ein paar Tagen erneut'
+        '0x8A150014' = 'In winget nicht gefunden – im Programm oder von der Herstellerseite aktualisieren'
+        '0x8A150015' = 'Mehrere passende Pakete gefunden – Update im Programm selbst oder von der Herstellerseite'
+        '0x8A150017' = 'In winget nicht gefunden – im Programm oder von der Herstellerseite aktualisieren'
+        '0x8A15002B' = 'Kein passendes Update (installierte Version unbekannt) – im Programm selbst aktualisieren'
+        '0x8A150044' = 'Quelle verlangt Zustimmung zu Bedingungen – winget einmal von Hand ausführen'
+        '0x8A150056' = $close
+        '0x8A15008E' = 'Neue Version nutzt anderes Installationsverfahren – alte deinstallieren, neue installieren'
+        '0x8A150101' = $close
+        '0x8A150102' = 'Eine andere Installation läuft gerade – warten und später erneut versuchen'
+        '0x8A150103' = 'Eine Datei des Programms ist in Benutzung – Programm schließen und erneut versuchen'
+        '0x8A150104' = 'Eine benötigte Komponente fehlt – Programm von der Herstellerseite installieren'
+        '0x8A150105' = 'Nicht genug Speicherplatz – Platz auf C: schaffen und erneut versuchen'
+        '0x8A150106' = 'Nicht genug Arbeitsspeicher – andere Programme schließen und erneut versuchen'
+        '0x8A150107' = 'Keine Internetverbindung – Verbindung prüfen und erneut versuchen'
+        '0x8A150108' = 'Installer-Fehler, den nur der Hersteller lösen kann – von der Herstellerseite installieren'
+        '0x8A15010A' = 'Erst den PC neu starten, dann erneut versuchen'
+        '0x8A15010C' = 'Installer abgebrochen – Programm schließen und erneut versuchen oder manuell aktualisieren'
+        '0x8A15010E' = 'Eine neuere Version ist schon installiert – nichts zu tun'
+        '0x8A15010F' = 'Durch eine Richtlinie blockiert (Firma/Schule) – Admin fragen'
+        '0x8A150110' = 'Abhängigkeiten ließen sich nicht installieren – von der Herstellerseite installieren'
+        '0x8A150111' = $close
+        '0x8A150112' = 'Installer lehnt die Parameter ab – Update im Programm selbst oder von der Herstellerseite'
+        '0x8A150113' = 'Neue Version läuft nicht auf diesem Windows – alte Version behalten'
+        '0x8A150114' = 'Programm lässt sich nicht per winget aktualisieren – im Programm selbst aktualisieren'
+        '0x800401F5' = 'Installer nicht startbar (in winget nicht auffindbar) – im Programm selbst aktualisieren'
+        '0x800704C7' = 'Installer abgebrochen – Programm schließen und erneut versuchen oder manuell aktualisieren'
+        '0x80072EE7' = 'Server nicht erreichbar – Internetverbindung prüfen und erneut versuchen'
+        '0x80072EFD' = 'Server nicht erreichbar – Internetverbindung prüfen und erneut versuchen'
+        '0x80073D02' = $close
+        '0x80073CF3' = 'Store-App-Update passt nicht zu installierten Teilen – über den Microsoft Store aktualisieren'
+        '0x80073CF9' = 'Store-App-Installation fehlgeschlagen – über den Microsoft Store aktualisieren'
     }
-    if ($map.ContainsKey($hex)) { return @{ State = 'err'; Reason = $map[$hex] } }
+    if ($map.ContainsKey($hex)) { return @{ State = 'err'; Reason = "$($map[$hex]) ($hex)" } }
     $rx = [ordered]@{
-        '(?i)hash.{0,40}(not match|mismatch)|Hash.{0,60}stimmt nicht' = 'Prüfsumme des Installers falsch – später erneut versuchen'
-        '(?i)no applicable (update|upgrade)|kein anwendbares' = 'Kein passendes Update gefunden'
-        '(?i)version.{0,30}cannot be determined|Version.{0,40}nicht (ermittelt|bestimmt)' = 'Installierte Version unbekannt – winget kann nicht vergleichen'
-        '(?i)no installed package|kein installiertes Paket' = 'Paket nicht gefunden'
-        '(?i)currently running|in use|wird (gerade|derzeit) (ausgeführt|verwendet)' = 'Das Programm läuft noch und muss vorher geschlossen werden'
-        '(?i)download.{0,30}fail|Download.{0,40}fehl' = 'Download fehlgeschlagen – Internetverbindung prüfen'
-        '(?i)restart|reboot|Neustart' = 'Neustart nötig, dann erneut versuchen'
+        '(?i)install technology|Installationstechnologie' = $map['0x8A15008E']
+        '(?i)hash.{0,40}(not match|mismatch)|Hash.{0,60}stimmt nicht' = $map['0x8A150011']
+        '(?i)no applicable (update|upgrade)|kein anwendbares' = $map['0x8A15002B']
+        '(?i)version.{0,30}cannot be determined|Version.{0,40}nicht (ermittelt|bestimmt)' = 'Installierte Version unbekannt – im Programm selbst aktualisieren'
+        '(?i)no installed package|kein installiertes Paket' = $map['0x8A150014']
+        '(?i)application not found' = $map['0x800401F5']
+        '(?i)currently running|in use|wird (gerade|derzeit) (ausgeführt|verwendet)' = $close
+        '(?i)cancel|abgebrochen' = $map['0x8A15010C']
+        '(?i)download.{0,30}fail|Download.{0,40}fehl' = $map['0x8A150008']
+        '(?i)restart|reboot|Neustart' = $map['0x8A15010A']
     }
-    foreach ($k in $rx.Keys) { if ($o -match $k) { return @{ State = 'err'; Reason = $rx[$k] } } }
-    $tail = (($o -split "`r?`n") | ForEach-Object { ($_ -split "`r")[-1].Trim() } | Where-Object { $_ -and $_ -notmatch '^[\s\-\\|/█▒]+$' } | Select-Object -Last 1)
-    @{ State = 'err'; Reason = ("winget-Fehler $hex" + $(if ($tail) { ": $tail" })) }
+    foreach ($k in $rx.Keys) { if ($o -match $k) { return @{ State = 'err'; Reason = "$($rx[$k]) ($hex)" } } }
+    @{ State = 'err'; Reason = "Update per winget fehlgeschlagen – im Programm oder von der Herstellerseite aktualisieren ($hex)" }
+}
+
+# Exitcodes von Windows-Installer (MSI) und üblichen EXE-Installern in Klartext; '' = unbekannt
+function Get-InstallerCodeText([int64]$C) {
+    switch ($C) {
+        1 { 'Installer ist mit einem allgemeinen Fehler abgebrochen – von der Herstellerseite installieren' }
+        2 { 'Installer ist mit einem allgemeinen Fehler abgebrochen – von der Herstellerseite installieren' }
+        5 { 'Zugriff verweigert – App als Administrator starten und erneut versuchen' }
+        1223 { 'Installer abgebrochen – meist lief das Programm noch; schließen und erneut versuchen' }
+        1601 { 'Windows-Installer-Dienst nicht erreichbar – PC neu starten und erneut versuchen' }
+        1602 { 'Installer abgebrochen – meist lief das Programm noch; schließen und erneut versuchen' }
+        1603 { 'Schwerer Installer-Fehler – PC neu starten, sonst von der Herstellerseite installieren' }
+        1605 { 'Alte Version nicht mehr korrekt installiert – neue Version von der Herstellerseite installieren' }
+        1612 { 'Installationsquelle der alten Version fehlt – alte deinstallieren, neue installieren' }
+        1618 { 'Eine andere Installation läuft gerade – warten, bis sie fertig ist, dann erneut versuchen' }
+        1619 { 'Installer-Datei ließ sich nicht öffnen – erneut versuchen oder von der Herstellerseite laden' }
+        1620 { 'Installer-Datei ist beschädigt – erneut versuchen oder von der Herstellerseite laden' }
+        1625 { 'Durch eine Richtlinie blockiert (Firma/Schule) – Admin fragen' }
+        1633 { 'Installer passt nicht zu diesem Windows (32/64 Bit) – von der Herstellerseite installieren' }
+        1638 { 'Andere Version installiert – alte deinstallieren, neue installieren (Daten bleiben meist)' }
+        1639 { 'Installer lehnt die Parameter ab – Update im Programm selbst oder von der Herstellerseite' }
+        1642 { 'Update passt nicht zur installierten Version – neu von der Herstellerseite installieren' }
+        1650 { 'Installer-Fehler beim Zugriff – Programm schließen, neu starten und erneut versuchen' }
+        default { '' }
+    }
 }
 
 # Ein Paket per winget aktualisieren. Ergebnis @{ State; Reason; Name; Version; Url }
@@ -257,14 +316,15 @@ function Invoke-Fix([string]$FixId) {
                 Write-PcLog "Aktualisiere $($x.Name) ($k von $($list.Count)) …"; Send-StepNote "Paket $k von $($list.Count): $($x.Name)"
                 $r = Invoke-WingetUpgrade $wg $x.Id $x.Name $x.Version
                 $pk += [ordered]@{ id = $x.Id; name = $x.Name; ok = ($r.State -ne 'err'); msg = $(if ($r.State -eq 'err') { $r.Reason } elseif ($r.State -eq 'reboot') { 'aktualisiert – wirkt nach Neustart' } else { "aktualisiert ($($x.Version) → $($x.Available))" }); url = $r.Url }
-                if ($r.State -eq 'err') { $bad += "$($x.Name) ($($r.Reason))"; Write-PcLog "  $($x.Name): $($r.Reason)" } else { $ok++; if ($r.State -eq 'reboot') { $reb = $true } }
+                if ($r.State -eq 'err') { $bad += "$($x.Name): $($r.Reason)"; Write-PcLog "  $($x.Name): $($r.Reason)" } else { $ok++; if ($r.State -eq 'reboot') { $reb = $true } }
             }
             Set-FixInfo -Packages $pk
             if ($reb) { Set-FixInfo -Reboot }
             $msg = "$ok von $($list.Count) Programmen aktualisiert"
             if ($bad.Count) {
                 Set-FixInfo -Url (@($pk | Where-Object { -not $_.ok })[0].url)
-                throw ("$msg. Nicht geklappt: " + ($bad -join '; '))
+                # Erste Zeile kurz (Live-Anzeige zeigt nur sie), darunter je Programm eine vollständige Zeile
+                throw ("{0}, {1} nicht:`n{2}" -f $msg, $bad.Count, ($bad -join "`n"))
             }
             return $msg
         }

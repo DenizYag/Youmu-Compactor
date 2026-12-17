@@ -15,8 +15,8 @@ function Get-BiosHow([string]$What) {
         'secureboot' { "$enter`n2. Unter »Boot« bzw. »Security« zuerst »CSM« ausschalten, dann »Secure Boot« einschalten.`n3. $save" }
         'pcie' { "$enter`n2. Die PCIe-Geschwindigkeit des Grafikkarten-Steckplatzes (meist unter »Advanced« → »PCIe-Einstellungen«) auf »Auto« stellen.`n3. $save" }
         'update' {
-            $model = if ($v.Product) { " das Modell »$($v.Product)« suchen (steht so in Windows)," } else { ' dein Modell suchen,' }
-            "1. Auf der Supportseite von $($v.Name)$model dort »BIOS« öffnen und die neueste Version laden.`n2. Installieren mit $($v.Flash) – bei Mainboards meist: Datei auf einen FAT32-USB-Stick kopieren und im BIOS das Update-Werkzeug starten.`n3. Danach XMP/EXPO, Resizable BAR und Virtualisierung wieder einschalten – ein Update setzt das BIOS zurück.`nWährend des Updates den PC auf keinen Fall ausschalten."
+            $mine = if ($v.BiosVer) { " (deine: $($v.BiosVer)$(if ($v.BiosDate) { ' vom {0:dd.MM.yyyy}' -f $v.BiosDate }))" } else { '' }
+            "1. Link unten öffnen, dann: $($v.Step).`n2. Die oberste (neueste) BIOS-Version mit deiner vergleichen$mine. Ist sie gleich, ist nichts zu tun.`n3. Ist dort eine neuere, lohnt das Update vor allem bei CPU-Wechsel, Sicherheitslücken oder Stabilitätsproblemen – sonst ist es kein Muss.`n4. Installieren mit $($v.Flash) – bei Mainboards meist: Datei auf einen FAT32-USB-Stick kopieren und im BIOS das Update-Werkzeug starten.`n5. Danach XMP/EXPO, Resizable BAR und Virtualisierung wieder einschalten – ein Update setzt das BIOS zurück.`nWichtig: Während des Updates den Strom nicht trennen und den PC nicht ausschalten."
         }
     }
 }
@@ -144,11 +144,19 @@ function Test-DeepHardware {
     $nBad = @($rows | Where-Object { ($_ -split '\|')[2] -in 'optimierbar', 'schlecht' }).Count
     Add-Finding hardware bios-overview ("BIOS-Check: {0} von {1} optimal" -f $nOpt, $rows.Count) 'info' ($rows -join "`n") $(if ($nBad) { "$nBad Einstellung(en) kannst du verbessern – aufklappen, dort steht genau, was zu tun ist." } else { 'Alles bestens eingestellt.' })
 
-    # --- BIOS-Alter
+    # --- BIOS und Mainboard: ein einziger Fund mit Board, Revision, installierter Version und dem passenden Link.
+    # Ersetzt den kürzeren Fund »bios« aus Test-Bios, damit BIOS-Version und Link nicht doppelt erscheinen.
+    $vd = Get-PcVendor
+    foreach ($old in @($Sync.Findings | Where-Object { $_.id -eq 'bios' })) { $Sync.Findings.Remove($old) }
+    $bfx = @(New-Fix "open:$($vd.Url)" $vd.UrlLabel)
+    if ($vd.SearchUrl -ne $vd.Url) { $bfx += New-Fix "open:$($vd.SearchUrl)" 'BIOS-Download im Web suchen' }
+    $bdet = (Get-BoardText) -join "`n"
+    $bname = "BIOS $($bios.SMBIOSBIOSVersion)" + $(if ($bdate) { ' vom {0:dd.MM.yyyy}' -f $bdate } else { '' })
     if ($bage -gt 365) {
-        $vd = Get-PcVendor
         $agesa = if ("$($cpu.Manufacturer)" -match 'AMD') { ' (bei AMD-Prozessoren über eine neue AGESA-Version)' } else { '' }
-        Add-Finding hardware bios-old ("BIOS ist {0:N1} Jahre alt ({1})" -f ($bage / 365), $bios.SMBIOSBIOSVersion) 'low' ("Hersteller laut Windows: {0} {1}" -f $vd.Name, $vd.Product) ("Neuere BIOS-Versionen bringen oft bessere RAM-Stabilität$agesa, Sicherheits-Fixes und behobene Fehler.`n" + (Get-BiosHow 'update')) @(New-Fix "open:$($vd.Url)" ("Supportseite öffnen ({0})" -f $vd.Name))
+        Add-Finding hardware bios-old ("{0} ist {1:N1} Jahre alt" -f $bname, ($bage / 365)) 'low' $bdet ("Neuere BIOS-Versionen bringen oft bessere RAM-Stabilität$agesa, Sicherheits-Fixes und behobene Fehler.`n" + (Get-BiosHow 'update')) $bfx
+    } elseif ($bios) {
+        Add-Finding hardware bios "$bname – aktuell genug" 'ok' $bdet 'Nichts zu tun. Ein Update lohnt nur bei CPU-Wechsel, Sicherheitslücken oder Stabilitätsproblemen; dann die Version auf der Herstellerseite vergleichen. Während eines Updates den Strom nicht trennen.' $bfx
     }
 
     # --- Speicherintegrität (HVCI): Sicherheit gegen Spieleleistung

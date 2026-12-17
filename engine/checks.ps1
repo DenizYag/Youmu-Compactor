@@ -940,7 +940,7 @@ function Invoke-StepWorker($W, [scriptblock]$Step, [int]$Seconds, [int]$Index = 
             if ($idle -ge $IdleSec) { $why = 'idle'; break }
             $m = [int][math]::Floor($idle / 60)
             if ($m -lt 1) { $noteMin = 0 }
-            elseif ($m -gt $noteMin) { $noteMin = $m; Send-StepNote ("Keine Aktivität seit {0} min – wird nach {1} min übersprungen" -f $m, [int][math]::Ceiling($IdleSec / 60)) }
+            elseif ($m -gt $noteMin) { $noteMin = $m; Send-StepNote ("Seit {0} min kein Rechen- oder Festplattenzugriff messbar – bei {1} min wird übersprungen" -f $m, [int][math]::Ceiling($IdleSec / 60)) }
         }
     }
     if ($why) {
@@ -1021,8 +1021,9 @@ function Invoke-FullScan {
         $sw = [Diagnostics.Stopwatch]::StartNew(); $st = 'ok'; $why = ''
         if (-not $worker) { try { $worker = New-StepWorker } catch { Write-PcLog "Arbeits-Runspace: $($_.Exception.Message)" } }
         if ($worker) {
-            # Leerlauf-Erkennung: Update-/Treiberprüfungen warten auf Windows Update → längere Grenze, Wartungsprozesse mitzählen
-            $wu = $short -in 'Leistung & Updates', 'Treiber', 'Updates', 'Systemdateien'
+            # Leerlauf-Erkennung: Schritte, die auf Windows-Wartung warten (Windows Update, DISM-Komponentenspeicher in »Datenmüll«),
+            # arbeiten in Systemdiensten (TiWorker/TrustedInstaller) → längere Grenze, diese Prozesse zählen als Aktivität
+            $wu = $short -in 'Leistung & Updates', 'Treiber', 'Updates', 'Systemdateien', 'Datenmüll', 'Entschlacken'
             $r = Invoke-StepWorker $worker $steps[$i][1] $limit -Index $i -IdleSec $(if ($wu) { 300 } else { 180 }) -Servicing:$wu
             if ($r.Skipped) {
                 $st = 'skip'; $worker = $null; $why = Get-SkipReason $r

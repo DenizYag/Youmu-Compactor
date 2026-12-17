@@ -198,3 +198,22 @@ Anlass: Ein echter Admin-Lauf dauerte 38 min, angekündigt waren 3 min. Dazu kam
   4. Ganze Benutzerordner nur, wenn es danach noch nicht reicht.
 - [x] Der Plan zeigt den Stand jetzt, nach dem Plan und das Ziel („C: kommt auf 24 % frei (Ziel 20 %)“) und nennt weitere Möglichkeiten, falls es nicht reicht. Liegt C: unter dem Ziel und gibt es nichts zu verschieben, kommt ein eigener Fund mit Tipps.
 - Grundsatz: Windows und normale Programme bleiben auf C:, Spiele und große Datenmengen kommen auf andere Laufwerke.
+
+### Nachtrag Runde 4: Rückmeldungen nach dem zweiten Lauf
+
+- [x] **„Keine Aktivität“ bei Datenmüll war ein Fehlalarm.**
+  - Die Leerlauf-Erkennung misst CPU und Festplattenzugriffe des eigenen Prozessbaums, nicht den Fortschritt.
+  - Datenmüll wartet auf die DISM-Analyse des Komponentenspeichers, und die arbeitet im Windows-Dienst (TiWorker/TrustedInstaller). Diese Prozesse zählen jetzt mit, die Grenze liegt dort bei 5 min. Die Meldung heißt jetzt „Seit N min kein Rechen- oder Festplattenzugriff messbar“.
+- [x] **Übersprungen vs. erledigt:** Ein übersprungener Schritt zeigt ⏭ und „übersprungen“, ein Haken heißt fertig.
+- [x] **„Nie gestartet seit <Datum>“:** Das Datum ist die Windows-Installation, also der Anfang der Startprotokolle (Prefetch). Neu:
+  - Wurde Prefetch geleert (z. B. von Reinigungsprogrammen), zählt der älteste vorhandene Eintrag.
+  - „Nie gestartet“ gibt es nur, wenn die Protokolle mindestens 180 Tage zurückreichen.
+  - Lange exe-Namen werden erkannt (Prefetch kürzt sie auf 29 Zeichen), die Suche reicht drei Ordnerebenen tief.
+  - Die Erklärung steht im Fund.
+- [x] **Treiber:** Je Gerät Version, Datum und Alter. Erklärt wird, was das Treiberdatum bedeutet und wann sich ein Update lohnt. Dazu Links zur Herstellerseite (`Get-DriverLinks`) bzw. zur Board-Supportseite, sonst Websuche.
+- [x] **Mainboard/BIOS:**
+  - Board, Revision und BIOS-Version mit Datum kommen aus WMI (`Get-BoardText`).
+  - Ist die Revision unbekannt, steht im Fund, wo man sie findet.
+  - Hersteller-Suchlink mit dem Produktnamen statt einer leeren Seite.
+  - Es gibt nur noch einen BIOS-Fund.
+- [x] **Update-Fehler:** kurze deutsche Ursache und Lösung statt roher winget-Texte (`Get-WingetReason`, `Get-InstallerCodeText`, auch MSI-Codes). Die App bricht Gründe vollständig um, nie „…“.

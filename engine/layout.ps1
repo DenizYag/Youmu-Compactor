@@ -61,10 +61,14 @@ function Get-LastRunMap {
         $exe = ($f.Name -replace '-[0-9A-F]{8}\.pf$', '').ToLower()
         if (-not $m.ContainsKey($exe) -or $m[$exe] -lt $f.LastWriteTime) { $m[$exe] = $f.LastWriteTime }
     }
+    # Ab wann sind die Startprotokolle vollständig? Frühestens ab der Windows-Installation – aber Prefetch wird von Windows
+    # gekürzt (ca. 1024 Einträge) und von Reinigungsprogrammen geleert: dann zählt erst der älteste vorhandene Eintrag.
     $since = $null
     if ($pf.Count) {
         $since = (Get-CimInstance Win32_OperatingSystem).InstallDate
-        if ($pf.Count -ge 1000) { $since = ($pf | Measure-Object LastWriteTime -Minimum).Minimum }
+        $oldest = ($pf | Measure-Object CreationTime -Minimum).Minimum
+        if ($pf.Count -ge 1000) { $oldest = [datetime[]]@($oldest, ($pf | Measure-Object LastWriteTime -Minimum).Minimum) | Sort-Object | Select-Object -Last 1 }
+        if ($oldest -and $oldest -gt $since) { $since = $oldest }
     }
     foreach ($k in @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist' -ErrorAction SilentlyContinue)) {
         $p = Get-ItemProperty -LiteralPath (Join-Path $k.PSPath 'Count') -ErrorAction SilentlyContinue
@@ -87,10 +91,14 @@ function Get-LastRunMap {
 
 function Get-FolderLastRun([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }
-    $exes = @(Get-ChildItem -LiteralPath $Path -Filter *.exe -Recurse -Depth 2 -File -ErrorAction SilentlyContinue |
+    $exes = @(Get-ChildItem -LiteralPath $Path -Filter *.exe -Recurse -Depth 3 -File -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -notmatch '(?i)unins|setup|install|update|crash|report|redist|vc_|dxsetup|helper|elevat|service|cef|bugsplat|7z|ffmpeg' } | Select-Object -First 80)
     $last = $null
-    foreach ($e in $exes) { $t = $Sync.Data.LastRun[$e.Name.ToLower()]; if ($t -and (-not $last -or $t -gt $last)) { $last = $t } }
+    foreach ($e in $exes) {
+        $n = $e.Name.ToLower(); $t = $Sync.Data.LastRun[$n]
+        if (-not $t -and $n.Length -gt 29) { $t = $Sync.Data.LastRun[$n.Substring(0, 29)] }   # Prefetch kürzt exe-Namen auf 29 Zeichen
+        if ($t -and (-not $last -or $t -gt $last)) { $last = $t }
+    }
     [pscustomobject]@{ Last = $last; ExeCount = $exes.Count }
 }
 
@@ -350,7 +358,7 @@ function Test-ProgramUsage {
         if (-not $r.ExeCount) { continue }
         $days = if ($r.Last) { [int]((Get-Date) - $r.Last).TotalDays } else { $null }
         if ($days -ne $null -and $days -lt 180) { continue }
-        if ($days -eq $null -and -not $since) { continue }
+        if ($days -eq $null -and (-not $since -or $since -gt (Get-Date).AddDays(-180))) { continue }   # »nie gestartet« nur, wenn die Protokolle weit genug zurückreichen
         $why = Get-ProtectReason $p -Deep   # erst jetzt (teurer): bringt das Programm einen Gerätetreiber mit?
         if ($why) { $prot.Add("$($p.DisplayName) ($why)"); continue }
         $sz = if ($p.EstimatedSize) { [int64]$p.EstimatedSize * 1KB } else { (Get-DirStats $loc).Bytes }
@@ -364,11 +372,12 @@ function Test-ProgramUsage {
         return
     }
     $sinceTxt = if ($since) { 'seit {0:dd.MM.yyyy}' -f $since } else { 'im erfassten Zeitraum' }
+    $sinceWhy = if ($since) { "`n`n»Nie gestartet seit {0:dd.MM.yyyy}«: So weit reichen die Windows-Startprotokolle zurück (Windows-Installation bzw. ältester Eintrag). Davor kann das Programm benutzt worden sein, seitdem aber nicht." -f $since } else { '' }
     $sum = ($unused | Measure-Object Bytes -Sum).Sum
     Add-Finding software unused ("{0} Programme seit über 6 Monaten nicht benutzt ({1})" -f $unused.Count, (Format-Bytes $sum)) $(if ($unused.Count -gt 10) { 'medium' } else { 'low' }) ((($unused | Sort-Object Bytes -Descending | ForEach-Object {
                 $u = if ($_.Days -ne $null) { "zuletzt vor $($_.Days) Tagen" } else { "nie gestartet $sinceTxt" }
                 '{0,9}  {1}  ({2})' -f (Format-Bytes $_.Bytes), $_.P.DisplayName, $u
-            }) -join "`n") + $protTxt) 'Ermittelt aus den Windows-Startprotokollen. Was du nicht mehr brauchst, deinstallieren – jedes Programm bringt Updater, Dienste und Sicherheitslücken mit. Wichtige Programme (Laufzeitumgebungen, Treiber, Hersteller-Tools) schlägt das Tool nie vor.' $null $sum
+            }) -join "`n") + $sinceWhy + $protTxt) 'Ermittelt aus den Windows-Startprotokollen. Was du nicht mehr brauchst, deinstallieren – jedes Programm bringt Updater, Dienste und Sicherheitslücken mit. Wichtige Programme (Laufzeitumgebungen, Treiber, Hersteller-Tools) schlägt das Tool nie vor.' $null $sum
     foreach ($u in ($unused | Sort-Object Bytes -Descending)) {
         $txt = if ($u.Days -ne $null) { "zuletzt vor $($u.Days) Tagen benutzt" } else { "nie gestartet $sinceTxt" }
         $fx = @(); if ($u.P.UninstallString) { $fx = @(New-Fix "uninstall:$($u.P.PSChildName)" 'Deinstallieren' -Confirm -Note 'Läuft still im Hintergrund, wenn das Programm es erlaubt – sonst öffnet sich sein Deinstallationsfenster.') }

@@ -305,7 +305,7 @@ function Send-StepNote([string]$Text) {
 # Kurzer Grund für @E (≤ 120 Zeichen, ohne |)
 function Format-Reason([string]$Text) {
     $t = (("$Text" -split "`n")[0] -replace '\|', '/' -replace '\s+', ' ').Trim()
-    if ($t.Length -gt 120) { $t = $t.Substring(0, 117) + '…' }
+    if ($t.Length -gt 600) { $t = $t.Substring(0, 600) }   # die App bricht Gründe vollständig um – hier nur gegen Ausreißer begrenzen
     $t
 }
 

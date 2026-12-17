@@ -267,19 +267,42 @@ function Test-Sensors {
 }
 
 # ---------------------------------------------------------------- Treiber
-# Herstellerseiten für Treiber (allgemeine Download-Seiten, keine Modellnamen). Ohne eigene Endkunden-Seite
-# (Realtek, MediaTek, Qualcomm, Broadcom …) liefert der PC-/Mainboard-Hersteller die Treiber → Supportseite + Websuche.
+# Herstellerseiten für Treiber (allgemeine Download-Seiten, keine Modellnamen).
+# search = Suche beim Hersteller mit dem Gerätenamen aus Windows ({0}).
+# board  = diese Klassen liefert in der Praxis der Mainboard-/PC-Hersteller (angepasste Treiber) → dessen Supportseite zuerst.
 $script:DriverVendors = @(
-    @{ rx = 'NVIDIA'; name = 'NVIDIA'; url = 'https://www.nvidia.com/de-de/drivers/' }
-    @{ rx = 'Advanced Micro Devices|\bAMD\b|ATI Technologies'; name = 'AMD'; url = 'https://www.amd.com/de/support/download/drivers.html' }
-    @{ rx = 'Killer'; name = 'Killer (Intel)'; url = 'https://www.intel.de/content/www/de/de/support/detect.html' }
-    @{ rx = 'Intel'; name = 'Intel'; url = 'https://www.intel.de/content/www/de/de/support/detect.html' }
-    @{ rx = 'Marvell|Aquantia'; name = 'Marvell'; url = 'https://www.marvell.com/support/downloads.html' }
-    @{ rx = 'Realtek'; name = 'Realtek'; url = '' }
-    @{ rx = 'MediaTek|Ralink'; name = 'MediaTek'; url = '' }
-    @{ rx = 'Qualcomm|Atheros'; name = 'Qualcomm'; url = '' }
-    @{ rx = 'Broadcom'; name = 'Broadcom'; url = '' }
+    @{ rx = 'NVIDIA'; name = 'NVIDIA'; url = 'https://www.nvidia.com/de-de/drivers/'; label = 'NVIDIA-Treibersuche öffnen (Grafikkarte wählen)' }
+    @{ rx = 'Advanced Micro Devices|\bAMD\b|ATI Technologies'; name = 'AMD'; url = 'https://www.amd.com/de/support/download/drivers.html'; label = 'AMD-Treiberseite öffnen (Produkt wählen)' }
+    @{ rx = 'Killer'; name = 'Killer (Intel)'; url = 'https://www.intel.de/content/www/de/de/support/detect.html'; label = 'Intel Driver & Support Assistant öffnen'; search = 'https://www.intel.de/content/www/de/de/download-center/home.html#q={0}' }
+    @{ rx = 'Intel'; name = 'Intel'; url = 'https://www.intel.de/content/www/de/de/support/detect.html'; label = 'Intel Driver & Support Assistant öffnen'; search = 'https://www.intel.de/content/www/de/de/download-center/home.html#q={0}' }
+    @{ rx = 'Marvell|Aquantia'; name = 'Marvell'; url = 'https://www.marvell.com/support/downloads.html'; label = 'Marvell-Downloadseite öffnen' }
+    @{ rx = 'Realtek'; name = 'Realtek'; url = 'https://www.realtek.com/Download/List?cate_id=584'; label = 'Realtek-Netzwerktreiber öffnen'; only = 'NET'; board = 'MEDIA', 'SYSTEM' }
+    @{ rx = 'MediaTek|Ralink'; name = 'MediaTek'; url = ''; board = 'NET', 'BLUETOOTH', 'MEDIA' }
+    @{ rx = 'Qualcomm|Atheros'; name = 'Qualcomm'; url = ''; board = 'NET', 'BLUETOOTH' }
+    @{ rx = 'Broadcom'; name = 'Broadcom'; url = 'https://www.broadcom.com/support/download-search'; label = 'Broadcom-Downloadsuche öffnen' }
 )
+
+# Monate zwischen Treiberdatum und heute
+function Get-AgeMonths($Date) { if (-not $Date) { return -1 }; [int][math]::Floor(((Get-Date) - $Date).TotalDays / 30.44) }
+function Format-Months([int]$N) { if ($N -lt 1) { 'weniger als einen Monat' } elseif ($N -eq 1) { '1 Monat' } else { "$N Monate" } }
+
+# Links zur neuesten Version für ein Gerät (Zeile aus Test-Drivers): Herstellerseite, Mainboard-Support, Websuche
+function Get-DriverLinks($Row, $Board) {
+    $v = $Row.Vendor
+    $fx = @()
+    $vUrl = $v -and $v.url -and (-not $v.only -or $Row.Class -in @($v.only))
+    $boardFirst = (-not $vUrl) -or ($v -and $v.board -and $Row.Class -in @($v.board)) -or ($Board.Oem -and $Row.Class -ne 'DISPLAY')
+    $boardOk = $Board.Known -and $Row.Class -in 'SYSTEM', 'NET', 'MEDIA', 'BLUETOOTH', 'USB'
+    if ($boardOk -and $boardFirst) { $fx += New-Fix "open:$($Board.DriverUrl)" $Board.DriverLabel }
+    if ($vUrl) { $fx += New-Fix "open:$($v.url)" $v.label }
+    if ($boardOk -and -not $boardFirst) { $fx += New-Fix "open:$($Board.DriverUrl)" $Board.DriverLabel }
+    if ($v -and $v.search) { $fx += New-Fix ('open:' + ($v.search -f [uri]::EscapeDataString($Row.Name))) ("Bei {0} suchen: {1}" -f $v.name, $Row.Name) }
+    if (-not $vUrl) {
+        $q = ("{0} {1} driver download" -f $Row.Name, $(if ($v -and $Row.Name -notmatch [regex]::Escape($v.name)) { $v.name } else { '' })) -replace '\s+', ' '
+        $fx += New-Fix ('open:https://www.bing.com/search?q=' + [uri]::EscapeDataString($q.Trim())) ("Treiber im Web suchen: {0}" -f $Row.Name)
+    }
+    $fx
+}
 
 function Test-Drivers {
     Set-ScanProgress $Sync.Progress 'Treiber werden analysiert …'
@@ -324,13 +347,15 @@ function Test-Drivers {
         if ($r.Ms) { return 'Windows-Standardtreiber' }
         if ($r.Class -in 'HDC', 'SCSIADAPTER') { return 'Herstellertreiber (nur zur Info)' }
         if (-not $r.Old) { return 'aktuell genug' }
-        $where = if ($r.Vendor -and $r.Vendor.url) { "neuere Version bei $($r.Vendor.name) prüfen" } elseif ($board.Known) { "neuere Version beim PC-/Mainboard-Hersteller ($($board.Name)) prüfen" } else { 'neuere Version beim Hersteller suchen' }
-        "{0:N1} Jahre alt – {1}" -f ($r.Age / 365), $where
+        $where = if ($r.Vendor -and $r.Vendor.url -and (-not $r.Vendor.only -or $r.Class -in @($r.Vendor.only))) { "neuere Version bei $($r.Vendor.name) prüfen" } elseif ($board.Known) { "neuere Version beim PC-/Mainboard-Hersteller ($($board.Name)) prüfen" } else { 'neuere Version beim Hersteller suchen' }
+        "alt – $where"
     }
-    $fmt = { param($r) '{0}: {1}{2} – {3} – {4} – {5}' -f $r.Grp, $r.Name, $(if ($r.Count -gt 1) { " ($($r.Count)×)" } else { '' }), $r.Version, $(if ($r.Date) { '{0:dd.MM.yyyy}' -f $r.Date } else { 'Datum unbekannt' }), (& $hint $r) }
+    $dateTxt = { param($r) if ($r.Date) { '{0:dd.MM.yyyy} ({1} alt)' -f $r.Date, (Format-Months (Get-AgeMonths $r.Date)) } else { 'Datum unbekannt' } }
+    $fmt = { param($r) '{0}: {1}{2} – Version {3} – vom {4} – {5}' -f $r.Grp, $r.Name, $(if ($r.Count -gt 1) { " ($($r.Count)×)" } else { '' }), $r.Version, (& $dateTxt $r), (& $hint $r) }
     $oldRows = @($rows | Where-Object { $_.Old -and $_.Class -ne 'DISPLAY' })   # Grafik: eigener Fund »drv-gpu«
+    $dateHelp = 'Treiberdatum = Datum, an dem der Hersteller diese Version erstellt hat (nicht das Installationsdatum).'
     if ($rows.Count) {
-        Add-Finding software drv-overview ("Treiber-Analyse: {0} Geräte, {1} älter als ein Jahr" -f $rows.Count, $oldRows.Count) 'info' (($rows | ForEach-Object { & $fmt $_ }) -join "`n") 'Name – Version – Datum – Hinweis der Treiber für Grafik, Chipsatz, Netzwerk, Audio, Bluetooth und USB. »Windows-Standardtreiber« heißt: Treiber von Microsoft statt vom Gerätehersteller. Grafik gilt nach 6 Monaten als alt, alles andere nach einem Jahr.'
+        Add-Finding software drv-overview ("Treiber-Analyse: {0} Geräte, {1} älter als ein Jahr" -f $rows.Count, $oldRows.Count) 'info' (($rows | ForEach-Object { & $fmt $_ }) -join "`n") "Je Gerät: Name, installierte Version, Treiberdatum, Hinweis. $dateHelp »Windows-Standardtreiber« heißt: Treiber von Microsoft statt vom Gerätehersteller. Grafik gilt nach 6 Monaten als alt, alles andere nach einem Jahr."
     }
 
     # Treiber automatisch über Windows Update: die Suche beim Scan (Test-Performance, Fund »drv-wu«) liefert die Liste.
@@ -342,23 +367,34 @@ function Test-Drivers {
         $wuFix = New-Fix 'wu-install:drivers' 'Treiber über Windows Update aktualisieren' -Admin -Risk medium -Note 'Still im Hintergrund, höchstens 20 Minuten.'
     } elseif ($wuF.sev -ne 'ok') { $wuFix = New-Fix 'wu-install:drivers' 'Treiber über Windows Update aktualisieren' -Admin -Risk medium -Note 'Still im Hintergrund, höchstens 20 Minuten.' }
 
-    # Alte Herstellertreiber: ein Fund je Hersteller mit Liste und Link zur Herstellerseite (sonst Supportseite + Websuche)
+    # Bietet Windows Update für diesen Hersteller etwas an? (Liste aus dem Fund »drv-wu«, ohne erneute Suche)
+    $wuLines = @(if ($wuF -and $wuF.sev -ne 'ok') { "$($wuF.detail)" -split "`n" | Where-Object { $_ } })
+    $wuSays = {
+        param($vName)
+        if (-not $wuF) { return 'Ob es eine neuere Version gibt, konnte Windows Update nicht rechtzeitig sagen – bitte die Version auf der Herstellerseite vergleichen.' }
+        $hit = @($wuLines | Where-Object { $vName -and $_ -match [regex]::Escape(($vName -split '\s')[0]) })
+        if ($hit.Count) { return "Windows Update bietet dafür ein neueres Treiberpaket an: $($hit[0])." }
+        'Windows Update bietet keine neuere Version an. Das heißt nicht, dass es keine gibt – die Version auf der Herstellerseite vergleichen.'
+    }
+
+    # Alte Herstellertreiber: ein Fund je Hersteller; je Gerät Version, Datum, Alter und Links zur neuesten Version
     foreach ($g in @($oldRows | Group-Object { if ($_.Vendor) { $_.Vendor.name } else { $_.Provider } })) {
-        $v = $g.Group[0].Vendor
         $key = ($g.Name -replace '[^\w]', '').ToLower()
         $fx = @(); if ($wuFix) { $fx += $wuFix }
-        if ($v -and $v.url) { $fx += New-Fix "open:$($v.url)" ("Treiberseite von {0} öffnen" -f $v.name) }
-        else {
-            if ($board.Known) { $fx += New-Fix "open:$($board.Url)" ("Supportseite öffnen ({0})" -f $board.Name) }
-            foreach ($r in ($g.Group | Select-Object -First 3)) { $fx += New-Fix ('open:https://www.bing.com/search?q=' + [uri]::EscapeDataString("$($r.Name) driver download")) ("Treiber suchen: {0}" -f $r.Name) }
-        }
-        $where = if ($v -and $v.url) { "Neuere Versionen gibt es auf der Treiberseite von $($v.name)." } else { "Diese Treiber liefert meist der PC- bzw. Mainboard-Hersteller (Supportseite, Bereich »Treiber«); sonst hilft die Websuche nach dem Gerätenamen." }
-        Add-Finding software "drv-age-$key" ("{0} {1}-Treiber älter als ein Jahr" -f $g.Count, $g.Name) 'low' (($g.Group | ForEach-Object { & $fmt $_ }) -join "`n") ("Neuere Treiber beheben oft Fehler und Verbindungsabbrüche. $where" + $(if ($wuFix) { ' Bequemer Weg: Windows Update, das geprüfte Herstellertreiber mitbringt.' } else { '' })) $fx
+        $seen = @{}
+        foreach ($r in $g.Group) { foreach ($x in @(Get-DriverLinks $r $board)) { if (-not $seen.ContainsKey($x.id)) { $seen[$x.id] = $true; $fx += $x } } }
+        $ages = @($g.Group | Where-Object { $_.Date } | ForEach-Object { Get-AgeMonths $_.Date } | Sort-Object)
+        $dates = @($g.Group | Where-Object { $_.Date } | Sort-Object Date)
+        $ageTxt = if ($g.Count -eq 1 -and $dates.Count) { 'Dein Treiber ist vom {0:dd.MM.yyyy}, also {1} alt.' -f $dates[0].Date, (Format-Months $ages[0]) }
+        elseif ($dates.Count) { 'Deine Treiber sind vom {0:dd.MM.yyyy} bis {1:dd.MM.yyyy}, also {2} bis {3} Monate alt.' -f $dates[0].Date, $dates[-1].Date, $ages[0], $ages[-1] } else { '' }
+        $when = 'Lohnt sich ein Update? Bei Chipsatz, Netzwerk, Audio und Bluetooth nur bei Problemen (Abbrüche, Aussetzer, Geräte fehlen) oder bei Sicherheitsupdates – ein altes Datum allein ist kein Fehler.'
+        $where = if (@($g.Group | Where-Object { $_.Class -in 'SYSTEM', 'NET', 'MEDIA' }).Count -and $board.Known) { " Die neueste geprüfte Version für dein Board steht auf der Supportseite von $($board.Name) unter »Treiber«; dort die Versionsnummer mit deiner vergleichen." } else { ' Auf der Herstellerseite die Versionsnummer mit deiner vergleichen.' }
+        Add-Finding software "drv-age-$key" ("{0} {1}-Treiber älter als ein Jahr" -f $g.Count, $g.Name) 'low' (($g.Group | ForEach-Object { & $fmt $_ }) -join "`n") ("$dateHelp $ageTxt`n$when`n" + (& $wuSays $g.Name) + $where) $fx
     }
 
     # Generische Microsoft-Treiber für Hardware, die einen Herstellertreiber hat
     foreach ($r in @($rows | Where-Object { $_.Ms -and $_.Class -in 'NET', 'MEDIA' -and $_.Name -match 'Realtek|Intel|Killer|MediaTek|Qualcomm|Broadcom' })) {
-        Add-Finding software "drv-generic-$($r.Name)" ("Windows-Standardtreiber für {0}" -f $r.Name) 'low' "Anbieter: $($r.Provider), $($r.Version)" 'Der Herstellertreiber bringt oft mehr Funktionen und bessere Stabilität.' (@($wuFix) + @(New-Fix "open:$($board.Url)" ("Supportseite öffnen ({0})" -f $board.Name)))
+        Add-Finding software "drv-generic-$($r.Name)" ("Windows-Standardtreiber für {0}" -f $r.Name) 'low' ("{0} – Version {1} – vom {2} – Anbieter: {3}" -f $r.Name, $r.Version, (& $dateTxt $r), $r.Provider) 'Der Herstellertreiber bringt oft mehr Funktionen und bessere Stabilität.' (@($wuFix) + @(Get-DriverLinks $r $board))
     }
     # Chipsatztreiber
     $cpu = (Get-CpuCached).Manufacturer
@@ -381,15 +417,22 @@ function Test-Drivers {
         $dt = if ($g.DriverDate) { ', vom {0:dd.MM.yyyy}' -f $g.DriverDate } else { '' }
         if ($g.DeviceName -match 'NVIDIA') { $Sync.Data.GpuVendor = 'NVIDIA' } elseif ($g.DeviceName -match 'AMD|Radeon') { $Sync.Data.GpuVendor = 'AMD' } elseif ($g.DeviceName -match 'Intel|Arc') { if (-not $Sync.Data.GpuVendor) { $Sync.Data.GpuVendor = 'Intel' } }
         $sev = if ($age -gt 183) { 'low' } else { 'ok' }
+        $mon = Get-AgeMonths $g.DriverDate
+        $gdet = "{0} – Version {1}{2}" -f $g.DeviceName, $g.DriverVersion, $(if ($g.DriverDate) { ' – vom {0:dd.MM.yyyy} ({1} alt)' -f $g.DriverDate, (Format-Months $mon) } else { '' })
+        $gwhy = "$dateHelp" + $(if ($g.DriverDate) { ' Dein Grafiktreiber ist vom {0:dd.MM.yyyy}, also {1} alt.' -f $g.DriverDate, (Format-Months $mon) } else { '' }) + "`nGrafiktreiber lohnen sich alle paar Monate: Sie bringen Optimierungen und Fehlerkorrekturen für neue Spiele. " + (& $wuSays $(if ($g.DeviceName -match 'NVIDIA') { 'NVIDIA' } elseif ($g.DeviceName -match 'AMD|Radeon') { 'Advanced' } else { 'Intel' }))
         if ($g.DeviceName -match 'NVIDIA') {
+            # NVIDIA zählt anders als Windows: 32.0.15.6094 → 560.94 (die letzten fünf Ziffern)
+            $nv = ''; $dg = ("$($g.DriverVersion)" -split '\.' | Select-Object -Last 2) -join ''
+            if ($dg -match '^\d{5,}$') { $t5 = $dg.Substring($dg.Length - 5); $nv = '{0}.{1}' -f $t5.Substring(0, 3), $t5.Substring(3) }
             $app = Test-Path "$env:ProgramFiles\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe"
             $fx = @(if ($app) { New-Fix "start-app:$env:ProgramFiles\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe" 'NVIDIA App öffnen (Treiber-Update)' } else { New-Fix 'open:https://www.nvidia.com/de-de/software/nvidia-app/' 'NVIDIA App herunterladen' })
-            $fx += New-Fix 'open:https://www.nvidia.com/de-de/drivers/' 'NVIDIA-Treiberseite öffnen'
-            Add-Finding software drv-gpu ("NVIDIA-Treiber {0} ({1} Tage alt{2})" -f $g.DriverVersion, $age, $dt) $sev "$($g.DeviceName)" $(if ($sev -ne 'ok') { 'Älter als 6 Monate. NVIDIA veröffentlicht etwa monatlich Treiber mit Spiele-Optimierungen. In der NVIDIA App »Game Ready«-Treiber installieren (Studio-Treiber nur für Kreativ-Apps).' } else { 'Aktuell genug.' }) $fx
+            $fx += New-Fix 'open:https://www.nvidia.com/de-de/drivers/' 'NVIDIA-Treibersuche öffnen (Grafikkarte wählen)'
+            $cmp = if ($nv) { " Auf der NVIDIA-Seite heißt deine Version $nv – mit der dort angezeigten neuesten vergleichen." } else { '' }
+            Add-Finding software drv-gpu ("NVIDIA-Treiber {0}{1} ({2} Tage alt{3})" -f $(if ($nv) { "$nv / " } else { '' }), $g.DriverVersion, $age, $dt) $sev $gdet ("$gwhy$cmp`n" + $(if ($sev -ne 'ok') { 'Älter als 6 Monate. In der NVIDIA App den »Game Ready«-Treiber installieren (Studio-Treiber nur für Kreativ-Apps).' } else { 'Aktuell genug.' })) $fx
         } elseif ($g.DeviceName -match 'AMD|Radeon') {
-            Add-Finding software drv-gpu ("AMD-Grafiktreiber {0} ({1} Tage alt{2})" -f $g.DriverVersion, $age, $dt) $sev "$($g.DeviceName)" $(if ($sev -ne 'ok') { 'Älter als 6 Monate. In »AMD Software: Adrenalin Edition« unter »Treiber & Software« die empfohlene (nicht die optionale) Version installieren.' } else { 'Aktuell genug.' }) @(New-Fix 'open:https://www.amd.com/de/support/download/drivers.html' 'AMD-Treiberseite öffnen')
+            Add-Finding software drv-gpu ("AMD-Grafiktreiber {0} ({1} Tage alt{2})" -f $g.DriverVersion, $age, $dt) $sev $gdet ("$gwhy`n" + $(if ($sev -ne 'ok') { 'Älter als 6 Monate. In »AMD Software: Adrenalin Edition« unter »Treiber & Software« die empfohlene (nicht die optionale) Version installieren.' } else { 'Aktuell genug.' })) @(New-Fix 'open:https://www.amd.com/de/support/download/drivers.html' 'AMD-Treiberseite öffnen (Grafikkarte wählen)')
         } elseif (-not ($Sync.Findings | Where-Object { $_.id -eq 'drv-gpu' })) {
-            Add-Finding software drv-gpu ("Intel-Grafiktreiber {0} ({1} Tage alt{2})" -f $g.DriverVersion, $age, $dt) $sev "$($g.DeviceName)" $(if ($sev -ne 'ok') { 'Älter als 6 Monate. Mit dem »Intel Driver & Support Assistant« die aktuelle Version installieren. Bei Notebooks liefert oft der PC-Hersteller angepasste Treiber.' } else { 'Aktuell genug.' }) @(New-Fix 'open:https://www.intel.de/content/www/de/de/support/detect.html' 'Intel-Assistent öffnen')
+            Add-Finding software drv-gpu ("Intel-Grafiktreiber {0} ({1} Tage alt{2})" -f $g.DriverVersion, $age, $dt) $sev $gdet ("$gwhy`n" + $(if ($sev -ne 'ok') { 'Älter als 6 Monate. Mit dem »Intel Driver & Support Assistant« die aktuelle Version installieren. Bei Notebooks liefert oft der PC-Hersteller angepasste Treiber.' } else { 'Aktuell genug.' })) @((New-Fix 'open:https://www.intel.de/content/www/de/de/support/detect.html' 'Intel Driver & Support Assistant öffnen'), (New-Fix ('open:https://www.intel.de/content/www/de/de/download-center/home.html#q=' + [uri]::EscapeDataString("$($g.DeviceName)")) ("Bei Intel suchen: {0}" -f $g.DeviceName)))
         }
     }
 }
@@ -397,15 +440,16 @@ function Test-Drivers {
 # Hersteller-Tabelle (allgemein, keine Modellnamen im Code): Supportseite, BIOS-Taste, Update-Werkzeug.
 # oem = Komplett-PC/Notebook-Hersteller: dort zählt das PC-Modell (Win32_ComputerSystem), nicht das Mainboard.
 $script:VendorTable = @(
-    @{ rx = 'ASUS'; name = 'ASUS'; key = 'Entf oder F2'; flash = '»EZ Flash« (im BIOS unter »Tool«)'; url = 'https://www.asus.com/de/support/searchresult/?searchType=support&searchKey={0}' }
-    @{ rx = 'Micro-Star|^MSI'; name = 'MSI'; key = 'Entf'; flash = '»M-Flash«'; url = 'https://de.msi.com/search/{0}' }
-    @{ rx = 'Gigabyte'; name = 'Gigabyte'; key = 'Entf'; flash = '»Q-Flash«'; url = 'https://www.gigabyte.com/de/Support/Search?kw={0}' }
-    @{ rx = 'ASRock'; name = 'ASRock'; key = 'F2 oder Entf'; flash = '»Instant Flash« (im BIOS unter »Tool«)'; url = 'https://www.asrock.com/support/index.de.asp?cat=Download&os=All&s={0}' }
+    # url: Suche/Supportseite beim Hersteller, {0} = Produktname aus WMI. step: was man dort anklickt.
+    @{ rx = 'ASUS'; name = 'ASUS'; key = 'Entf oder F2'; flash = '»EZ Flash« (im BIOS unter »Tool«)'; url = 'https://www.asus.com/support/search-result/?searchType=support&searchKey={0}'; step = 'Board in den Ergebnissen anklicken → »Treiber & Tools« → »BIOS & Firmware«' }
+    @{ rx = 'Micro-Star|^MSI'; name = 'MSI'; key = 'Entf'; flash = '»M-Flash«'; url = 'https://www.msi.com/search/{0}'; step = 'Board in den Ergebnissen anklicken → »Support« → »BIOS«' }
+    @{ rx = 'Gigabyte'; name = 'Gigabyte'; key = 'Entf'; flash = '»Q-Flash«'; url = 'https://www.gigabyte.com/Search?kw={0}'; step = 'Board mit deiner Revision anklicken → »Support« → »BIOS«' }
+    @{ rx = 'ASRock'; name = 'ASRock'; key = 'F2 oder Entf'; flash = '»Instant Flash« (im BIOS unter »Tool«)'; url = 'https://www.asrock.com/support/index.asp?cat=BIOS'; step = 'dort dein Board in der Liste wählen → »BIOS«' }
     @{ rx = 'BIOSTAR'; name = 'Biostar'; key = 'Entf'; flash = '»BIO-Flasher«'; url = '' }
-    @{ rx = 'Dell'; name = 'Dell'; key = 'F2'; flash = 'das BIOS-Update-Programm von der Dell-Supportseite (läuft direkt unter Windows)'; url = 'https://www.dell.com/support/home/de-de'; oem = $true }
-    @{ rx = '^HP|Hewlett'; name = 'HP'; key = 'F10'; flash = 'HP Support Assistant oder das BIOS-Update-Programm von der HP-Seite'; url = 'https://support.hp.com/de-de/drivers'; oem = $true }
-    @{ rx = 'Lenovo'; name = 'Lenovo'; key = 'F1 oder F2'; flash = 'Lenovo Vantage oder das BIOS-Update-Programm von der Lenovo-Seite'; url = 'https://pcsupport.lenovo.com/de/de/'; oem = $true }
-    @{ rx = 'Acer'; name = 'Acer'; key = 'F2'; flash = 'das BIOS-Update-Programm von der Acer-Supportseite'; url = 'https://www.acer.com/de-de/support/drivers-and-manuals'; oem = $true }
+    @{ rx = 'Dell'; name = 'Dell'; key = 'F2'; flash = 'das BIOS-Update-Programm von der Dell-Supportseite (läuft direkt unter Windows)'; url = 'https://www.dell.com/support/home/de-de'; step = '»PC erkennen« oder die Service-Tag-Nummer (Aufkleber am Gerät) eingeben → »Treiber & Downloads« → Kategorie »BIOS«'; oem = $true }
+    @{ rx = '^HP|Hewlett'; name = 'HP'; key = 'F10'; flash = 'HP Support Assistant oder das BIOS-Update-Programm von der HP-Seite'; url = 'https://support.hp.com/de-de/drivers'; step = 'Seriennummer (Aufkleber am Gerät) oder Modell eingeben → »BIOS«'; oem = $true }
+    @{ rx = 'Lenovo'; name = 'Lenovo'; key = 'F1 oder F2'; flash = 'Lenovo Vantage oder das BIOS-Update-Programm von der Lenovo-Seite'; url = 'https://pcsupport.lenovo.com/de/de/search?query={0}'; step = 'Modell anklicken (oder Seriennummer eingeben) → »Treiber & Software« → »BIOS/UEFI«'; oem = $true }
+    @{ rx = 'Acer'; name = 'Acer'; key = 'F2'; flash = 'das BIOS-Update-Programm von der Acer-Supportseite'; url = 'https://www.acer.com/de-de/support/drivers-and-manuals'; step = 'Seriennummer (Aufkleber am Gerät) oder Modell eingeben → »BIOS/Firmware«'; oem = $true }
     @{ rx = 'Medion'; name = 'Medion'; key = 'F2 oder Entf'; flash = 'das BIOS-Update-Programm von der Medion-Supportseite'; url = 'https://www.medion.com/de/service/start/'; oem = $true }
     @{ rx = 'Microsoft'; name = 'Microsoft Surface'; key = 'Lauter-Taste beim Einschalten gedrückt halten'; flash = 'Windows Update (Surface-Firmware kommt automatisch)'; url = 'https://support.microsoft.com/de-de/surface'; oem = $true }
 )
@@ -415,15 +459,68 @@ function Get-PcVendor {
     if ($Sync.Data.Vendor) { return $Sync.Data.Vendor }
     $bb = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue
     $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
-    $man = "$($bb.Manufacturer)".Trim(); $prod = ("$($bb.Product)" -replace '\s*\(.*\)', '').Trim()
-    $row = $script:VendorTable | Where-Object { $man -match $_.rx } | Select-Object -First 1
+    $bi = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue
+    $junk = '(?i)^\s*$|to be filled|default string|system manufacturer|system product|system version|not applicable|not specified|^none$|o\.e\.m'
+    $bMan = "$($bb.Manufacturer)".Trim(); $bProd = ("$($bb.Product)" -replace '\s*\(.*\)', '').Trim()
+    if ($bMan -match $junk) { $bMan = '' }; if ($bProd -match $junk) { $bProd = '' }
+    # Revision steht (wenn überhaupt) in Win32_BaseBoard.Version, oft nur Platzhalter wie »Default string« oder »x.x«
+    $revRaw = "$($bb.Version)".Trim()
+    $rev = ($revRaw -replace '(?i)^rev(ision)?[\s\.:]*', '').Trim()
+    $revKnown = $rev -match '^\d+(\.\d+)?$'
+    $revPart = (-not $revKnown) -and $rev -match '\d' -and $revRaw -notmatch $junk   # z. B. »Rev 1.xx«: nur grob bekannt
+    $man = $bMan; $prod = $bProd
+    $row = $script:VendorTable | Where-Object { $man -and $man -match $_.rx } | Select-Object -First 1
     $csRow = $script:VendorTable | Where-Object { "$($cs.Manufacturer)" -match $_.rx } | Select-Object -First 1
-    if ($csRow -and ($csRow.oem -or -not $row)) { $row = $csRow; $man = "$($cs.Manufacturer)".Trim(); $prod = "$($cs.Model)".Trim() }
-    $name = if ($row) { $row.name } elseif ($man -and $man -notmatch '(?i)to be filled|default|system manufacturer') { $man } else { 'Hersteller' }
-    $url = if ($row -and $row.url) { $row.url -f [uri]::EscapeDataString($prod) } else { 'https://www.bing.com/search?q=' + [uri]::EscapeDataString(("$man $prod BIOS Treiber Support").Trim()) }
-    $v = @{ Name = $name; Product = $prod; Key = $(if ($row) { $row.key } else { 'Entf oder F2' }); Flash = $(if ($row) { $row.flash } else { 'das Update-Werkzeug laut Handbuch' }); Url = $url; Known = [bool]$row }
+    $oem = $false
+    if ($csRow -and ($csRow.oem -or -not $row)) { $row = $csRow; $man = "$($cs.Manufacturer)".Trim(); $prod = "$($cs.Model)".Trim(); $oem = [bool]$csRow.oem }
+    if ($prod -match $junk) { $prod = '' }
+    $name = if ($row) { $row.name } elseif ($man -and $man -notmatch $junk) { $man } else { 'Hersteller' }
+    $q = [uri]::EscapeDataString($prod)
+    $search = 'https://www.bing.com/search?q=' + [uri]::EscapeDataString(("{0} {1} BIOS download" -f $(if ($row) { $row.name } else { $man }), $prod).Trim())
+    $url = $search; $drvUrl = 'https://www.bing.com/search?q=' + [uri]::EscapeDataString(("{0} {1} driver download" -f $(if ($row) { $row.name } else { $man }), $prod).Trim())
+    $label = 'BIOS-Download im Web suchen'; $drvLabel = 'Treiber für dein Board im Web suchen'
+    $step = 'die Seite des Herstellers zu deinem Modell öffnen → »Support« → »BIOS«'
+    if ($row -and $row.url) {
+        $url = if ($prod -or $row.url -notmatch '\{0\}') { $row.url -f $q } else { ($row.url -split '\?')[0] }
+        $drvUrl = $url; if ($row.step) { $step = $row.step }
+        $label = if ($oem -or -not $prod -or $row.url -notmatch '\{0\}') { "BIOS-Seite von $name öffnen" } else { "Board bei $name suchen ($prod)" }
+        $drvLabel = if ($oem) { "Treiber beim PC-Hersteller ($name)" } else { "Treiber beim Mainboard-Hersteller ($name)" }
+    }
+    # Gigabyte: mit bekannter Revision direkt auf die Support-Seite des Boards (Adresse aus Produktname + Revision)
+    if ($row -and $row.name -eq 'Gigabyte' -and $revKnown -and $prod) {
+        $base = 'https://www.gigabyte.com/Motherboard/{0}-rev-{1}/support' -f (($prod -replace '[^A-Za-z0-9]+', '-').Trim('-')), ($rev -replace '\.', '')
+        $url = "$base#support-dl-bios"; $drvUrl = "$base#support-dl-driver"
+        $label = "BIOS-Seite für $prod Rev $rev öffnen (Gigabyte)"; $step = 'dort steht die BIOS-Liste'
+    }
+    $v = @{
+        Name = $name; Product = $prod; Key = $(if ($row) { $row.key } else { 'Entf oder F2' }); Flash = $(if ($row) { $row.flash } else { 'das Update-Werkzeug laut Handbuch' })
+        Url = $url; UrlLabel = $label; SearchUrl = $search; DriverUrl = $drvUrl; DriverLabel = $drvLabel; Step = $step; Known = [bool]$row; Oem = $oem
+        BoardMan = $bMan; BoardProduct = $bProd; Rev = $rev; RevRaw = $revRaw; RevKnown = $revKnown; RevPart = $revPart
+        BiosVer = "$($bi.SMBIOSBIOSVersion)".Trim(); BiosDate = $bi.ReleaseDate; Model = "$($cs.Model)".Trim()
+    }
     $Sync.Data.Vendor = $v
     $v
+}
+
+# Mainboard/PC und BIOS verständlich (Zeilen für Funde). Revision nur aus WMI; Seriennummern werden nie gelesen.
+function Get-BoardText {
+    $v = Get-PcVendor
+    $l = @()
+    if ($v.Oem) {
+        $l += "Dein PC: $($v.Name) $($v.Product)".TrimEnd()
+        $l += 'Beim Komplett-PC zählt das Modell (Revision unwichtig). Die Supportseite erkennt den PC oft automatisch, sonst Seriennummer vom Aufkleber am Gerät eingeben.'
+    } else {
+        $bname = ("{0} {1}" -f $v.Name, $v.BoardProduct).Trim()
+        if ($v.RevKnown) { $l += "Dein Mainboard: $bname, Revision $($v.Rev) (laut Windows)" }
+        elseif ($v.RevPart) { $l += "Dein Mainboard: $bname, Revision ungefähr »$($v.RevRaw)« (Windows meldet sie nur grob)" }
+        else { $l += "Dein Mainboard: $bname, Revision unbekannt (Windows meldet »$(if ($v.RevRaw) { $v.RevRaw } else { 'nichts' })«)" }
+        if (-not $v.RevKnown) {
+            $l += 'So findest du die Revision: Aufdruck auf der Platine, meist unten links oder zwischen den Steckplätzen »REV x.x«, oder auf dem Original-Karton (Aufkleber).'
+            if ($v.BiosVer) { $l += "Tipp: Die Revision, deren BIOS-Liste auf der Herstellerseite deine Version $($v.BiosVer) enthält, ist sehr wahrscheinlich deine." }
+        }
+    }
+    if ($v.BiosVer) { $l += ('Installiertes BIOS: Version {0}{1}' -f $v.BiosVer, $(if ($v.BiosDate) { ' vom {0:dd.MM.yyyy}' -f $v.BiosDate } else { '' })) }
+    $l
 }
 
 function Get-BoardSupportUrl { (Get-PcVendor).Url }
