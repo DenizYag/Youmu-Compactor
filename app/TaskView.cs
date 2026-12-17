@@ -68,7 +68,7 @@ class TaskList : PaintedControl
     }
 
     // ---- Kategorien: Reihenfolge nach Wichtigkeit, Symbol und Farbe je Bereich (Schlüssel wie engine/common.ps1 $script:Categories)
-    public static readonly string[] CatOrder = { "security", "stability", "cleanup", "storage", "performance", "startup", "software", "gaming", "network", "windows", "hardware" };
+    public static readonly string[] CatOrder = { "cleanup", "storage", "security", "stability", "performance", "startup", "software", "gaming", "network", "windows", "hardware" };
     static readonly Dictionary<string, (string Glyph, Color C)> CatLook = new()
     {
         ["security"] = ("", Theme.Magenta), ["stability"] = ("", Theme.Orange), ["cleanup"] = ("", Theme.Cyan),
@@ -89,7 +89,7 @@ class TaskList : PaintedControl
         {
             var items = g.ToList();
             var sub = string.Join("  ·  ", new[] { "auto", "plan", "ask", "manual" }.Select(k => (k, n: items.Count(t => t.Kind == k))).Where(x => x.n > 0).Select(x => $"{x.n} {KindTag(x.k)}"));
-            if (items.Any(t => t.Kind == "plan") && !string.IsNullOrWhiteSpace(planSub)) sub += "  ·  " + planSub;
+            if ((g.Key == "storage" || items.Any(t => t.Kind == "plan")) && !string.IsNullOrWhiteSpace(planSub)) sub += "  ·  " + planSub;
             var name = catName?.Invoke(g.Key);
             if (string.IsNullOrWhiteSpace(name)) name = g.Key.Length > 0 ? g.Key : "Sonstiges";
             rows.Add(new Section(name.ToUpperInvariant(), sub, Look(g.Key).C, "cat:" + g.Key)); rows.AddRange(items);

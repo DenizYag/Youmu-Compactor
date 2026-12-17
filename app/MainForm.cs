@@ -456,13 +456,21 @@ public partial class MainForm : Form
             t.Members.Add(f); list.Add(t);
         }
         // Bündel mit nur einem Punkt: dessen eigenen Titel zeigen
-        foreach (var t in list.Where(t => t.Key.StartsWith("grp:") && t.Members.Count == 1)) { t.Title = t.Members[0].STitle; }
+        foreach (var t in list.Where(t => t.Key.StartsWith("grp:") && t.Members.Count == 1))
+            t.Title = t.Key.StartsWith("grp:br-") ? $"{t.Title.Replace(" aufräumen", "")}: {t.Members[0].STitle}" : t.Members[0].STitle; // Browser-Name nicht verlieren
+        // Punkte in einer Aufgabe nach frei werdendem Platz sortieren (größte zuerst, ohne Größe in alter Reihenfolge)
+        foreach (var t in list.Where(t => t.Members.Count > 1))
+        {
+            var sorted = t.Members.OrderByDescending(m => m.Bytes).ToList();
+            t.Members.Clear(); t.Members.AddRange(sorted);
+        }
         foreach (var t in list)
         {
             if (prev.TryGetValue(t.Key, out var o)) { t.Checked = o.Checked && t.Checkable; t.Expanded = o.Expanded; foreach (var x in o.Off) t.Off.Add(x); foreach (var c in o.Choice) t.Choice[c.Key] = c.Value; }
             else { t.Checked = t.Checkable && t.Kind is "auto" or "plan"; foreach (var m in t.Members.Where(m => m.DefOff)) t.Off.Add(m.Id); if (t.Checked && !t.Active.Any()) t.Checked = false; }
         }
-        tasks = list.OrderBy(t => Array.IndexOf(KindOrder, t.Kind)).ThenByDescending(t => t.Kind == "ask" ? t.Bytes : 0).ThenByDescending(t => t.Members.Count).ToList();
+        // innerhalb jeder Kategorie: Aufgaben mit Platzgewinn nach Größe, danach der Rest nach Art
+        tasks = list.OrderByDescending(t => t.Kind is "report" or "kept" ? 0 : t.Bytes).ThenBy(t => Array.IndexOf(KindOrder, t.Kind)).ThenByDescending(t => t.Members.Count).ToList();
         RefreshTaskStatus();
 
         // nach Kategorien gruppiert (Reihenfolge nach Wichtigkeit), je Kategorie »alle auswählen«

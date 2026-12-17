@@ -16,6 +16,7 @@ $script:GroupText = @{
     appx2   = @('Weitere Microsoft-Apps entfernen', 'Microsoft-Apps, die manche nutzen (Outlook, To Do, Kontakte, Remotehilfe). Nur entfernen, wenn du sie nicht brauchst.')
     debloat = @('Windows entschlacken', 'Schaltet Telemetrie, Copilot, Recall, Widgets, automatische Werbe-Apps sowie unnötige Hintergrunddienste, Aufgaben und Komponenten ab. Alles über »Rückgängig« zurückholbar.')
     winupd  = @('Windows- und Treiber-Updates installieren', 'Sicherheits- und Treiber-Updates direkt von Microsoft, still im Hintergrund.')
+    updates = @('Programme aktualisieren', 'Jede Zeile zeigt deine Version → die neue Version. Aktualisiert wird still über winget; offene Programme vorher schließen. Was du nicht aktualisieren willst, einfach abhaken.')
     bigmove = @('Große Einzeldateien vom Windows-Laufwerk auslagern', 'Desktop und Downloads bleiben, wo sie sind – Programme legen dort Verknüpfungen und Zwischendateien ab, und der Desktop ist deine Arbeitsfläche. Ausgelagert werden nur große, selten gebrauchte Brocken (Videos, Archive, ISO-Abbilder, alte Installer). Auf dem Desktop bleibt eine Verknüpfung.')
 }
 
@@ -62,7 +63,8 @@ function Set-SimpleView {
             '^uac$' { $st = 'Sicherheitsabfrage für Systemänderungen einschalten'; $why = 'Gerade darf jedes Programm ohne Rückfrage Systemänderungen machen – auch Schadsoftware. Danach fragt Windows kurz nach, wie auf jedem normalen PC.' }
             '^restore$' { if ($quiet) { $kind = 'info'; break }; $kind = 'auto'; $st = 'Wiederherstellungspunkte einschalten'; $why = 'Damit lässt sich Windows nach einem missglückten Update oder Treiber auf einen funktionierenden Stand zurücksetzen.' }
             '^(winupdate|drv-wu)$' { $grp = 'winupd' }
-            '^updates$' { if ($quiet) { $kind = 'info'; break }; $kind = 'auto'; $st = ($f.title -replace '(\d+) Programme haben Updates', '$1 Programme aktualisieren'); $why = 'Neueste Versionen über winget, still im Hintergrund. Offene Programme werden dabei eventuell kurz geschlossen.' }
+            '^updates$' { $kind = 'info'; break }   # Übersicht; die einzelnen Programme stehen als Liste in der Gruppe »updates«
+            '^upd-' { $kind = 'auto'; $grp = 'updates'; $st = ($f.title -replace '^Update: ', ''); $why = 'Deine Version → neue Version. Still über winget, Programm vorher schließen.'; break }
             '^unused-(?!E$|F$|[A-Z]$)' {
                 $n = $f.title -replace '^Ungenutzt: ', '' -replace ' – .*$', ''
                 $st = "$n deinstallieren"; $why = (($f.title -replace '^.* – ', '') + '.') -replace '^n', 'N'
@@ -79,14 +81,24 @@ function Set-SimpleView {
             '^dl-installers$' { $st = 'Alte Installationsdateien aus »Downloads« löschen'; $why = ($f.title -replace '^(\d+).*\((.*)\)$', '$1 Setup-Dateien und Archive ($2). Sie landen im Papierkorb.') }
             '^dupes$' { if ($quiet) { $kind = 'info'; break }; $kind = 'ask'; $st = 'Doppelte Dateien löschen'; $why = 'Von jeder Datei bleibt eine Kopie, der Rest wandert in den Papierkorb.' }
             '^path$' { $kind = 'auto'; $st = 'Kaputte Einträge in der PATH-Variable entfernen'; $why = 'Verweise auf Ordner, die es nicht mehr gibt. Ein Backup wird angelegt.' }
-            '^(tw-debloat-|debloat-)' { $grp = 'debloat' }
+            '^(tw-debloat-|debloat-)' {
+                $grp = 'debloat'
+                # Zeile sagt, was passiert (nicht nur den gefundenen Zustand)
+                $st = switch -regex ($id) {
+                    '^debloat-svc-' { $f.title -replace '^Dienst: ', 'Dienst abschalten: ' }
+                    '^debloat-task-' { $f.title -replace '^Geplante Aufgabe: ', 'Aufgabe abschalten: ' }
+                    '^debloat-feat-' { $f.title -replace '^Windows-Komponente: ', 'Komponente entfernen: ' }
+                    default { if ($p -and $p.label) { $p.label } else { $f.title } }
+                }
+                if ($why -and $f.title -ne $st -and $id -notmatch '^debloat-(svc|task|feat)-') { $why = "$($f.title). $why" }
+            }
             '^tw-privacy-' { $grp = 'privacy' }
             '^tw-security-autoplay$' { if ($quiet) { $kind = 'info'; break }; $kind = 'auto'; $st = 'Automatische Wiedergabe für USB-Sticks abschalten'; $why = 'Verhindert, dass ein fremder USB-Stick beim Einstecken etwas startet.' }
             '^tw-comfort-storage-sense$' { if ($quiet) { $kind = 'info'; break }; $kind = 'auto'; $st = 'Automatisches Aufräumen einschalten'; $why = 'Windows leert dann regelmäßig Temp-Dateien und den Papierkorb (Dateien älter als 30 Tage).' }
             '^clean-br-' {
                 $bn = "$($f.browser)"; $grp = 'br-' + ($bn -replace '\W', '').ToLower()
-                if (-not $script:GroupText.ContainsKey($grp)) { $script:GroupText[$grp] = @("$bn aufräumen", "Wähle selbst, was weg darf. Passwörter, Cookies (Logins), Lesezeichen, Autofill und offene Tabs fasse ich nie an. $bn muss dafür geschlossen sein.") }
-                $st = switch ($f.bkind) { 'cache' { 'Cache – Bilder & Skripte von Webseiten' } 'sw' { 'Website-Offline-Daten' } 'history' { 'Verlauf & Download-Liste' } default { $f.title } }
+                if (-not $script:GroupText.ContainsKey($grp)) { $script:GroupText[$grp] = @("$bn aufräumen", "Wähle selbst, was weg darf. Passwörter, Lesezeichen, Autofill und offene Tabs fasse ich nie an; Cookies (Logins) nur, wenn du sie anhakst. $bn muss dafür geschlossen sein.") }
+                $st = switch ($f.bkind) { 'cache' { 'Cache – Bilder & Skripte von Webseiten' } 'sw' { 'Website-Offline-Daten' } 'history' { 'Verlauf & Download-Liste' } 'cookies' { 'Cookies (Anmeldungen auf Webseiten)' } default { $f.title } }
                 $st += ' · ' + (Format-Bytes $f.bytes)
                 $why = $f.note
                 break
@@ -100,7 +112,7 @@ function Set-SimpleView {
                 $kind = 'ask'; $st = ($f.title -replace '^»(.+?)« (seit .*?) \(.*\)$', '»$1« deinstallieren ($2)'); break }
             '^big-' { $kind = 'ask'; $grp = 'bigmove'; break }
             '^(vol-[A-Z]|unused-[A-Z])$' { if ($plan.Count) { $kind = 'info' } }
-            '^(tasks|svc-count|procs|progs|prog-dups|layout|use-[A-Z]|bigfiles|games|drv-overview|drv-old|sys-errors|app-crash|app-hang|stress|vfx|anticheat|hosts|bitlocker|bios|clean-total|dl-old|cpu-temp|winsxs|dism|fscheck|unused|upd-.*)$' { if ($f.sev -notin 'medium', 'high', 'critical') { $kind = 'info' } }  # Ernstes (z. B. Systemabbild beschädigt, 85 °C) bleibt eine Aufgabe
+            '^(tasks|svc-count|procs|progs|prog-dups|layout|use-[A-Z]|bigfiles|games|drv-overview|drv-old|sys-errors|app-crash|app-hang|stress|vfx|anticheat|hosts|bitlocker|bios|clean-total|dl-old|cpu-temp|winsxs|dism|fscheck|unused)$' { if ($f.sev -notin 'medium', 'high', 'critical') { $kind = 'info' } }  # Ernstes (z. B. Systemabbild beschädigt, 85 °C) bleibt eine Aufgabe
         }
 
         if (-not $kind) {

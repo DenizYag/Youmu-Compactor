@@ -239,7 +239,7 @@ function Invoke-Fixes([string[]]$Ids) {
     $worker = $null
     for ($i = 0; $i -lt $Ids.Count; $i++) {
         $id = $Ids[$i]
-        $limit = switch -Regex ($id) { '^move-' { 0 } '^(sfc|dism-|winget-all|wu-install)' { 3600 } '^(uninstall|winget|defender-quickscan|chkdsk)' { 1200 } default { 300 } }
+        $limit = switch -Regex ($id) { '^move-' { 0 } '^(sfc|dism-|winget-all|wu-install)' { 3600 } '^(uninstall|winget|defender-quickscan|chkdsk)' { 1200 } '^feature-' { 240 } default { 300 } }
         Send-EngineLine "@S|$i|$limit"; $sw = [Diagnostics.Stopwatch]::StartNew(); $st = 'ok'
         if (-not $worker) { try { $worker = New-StepWorker } catch { Write-PcLog "Arbeits-Runspace: $($_.Exception.Message)" } }
         if ($worker) {

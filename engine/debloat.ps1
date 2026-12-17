@@ -93,8 +93,10 @@ function Disable-BloatTask([string]$Arg) {
 
 function Disable-BloatFeature([string]$Name) {
     # dism.exe mit Zeitlimit statt Disable-WindowsOptionalFeature (das kann unbegrenzt auf die Windows-Wartung warten)
-    $o = Invoke-NativeTimeout 'dism.exe' "/Online /Disable-Feature /FeatureName:$Name /NoRestart /English" 300
-    if ($null -eq $o) { throw 'Windows-Wartung hat nicht rechtzeitig geantwortet – bitte nach einem Neustart erneut versuchen' }
+    # Installiert Windows gerade selbst Updates (TiWorker) oder wartet auf einen Neustart, würde DISM nur warten → gleich sagen
+    if (Test-ServicingBusy) { throw 'Übersprungen: Windows installiert gerade Updates oder wartet auf einen Neustart. Nach dem nächsten Neustart erneut ausführen.' }
+    $o = Invoke-NativeTimeout 'dism.exe' "/Online /Disable-Feature /FeatureName:$Name /NoRestart /English" 180
+    if ($null -eq $o) { throw 'Windows hat nach 3 Minuten nicht geantwortet – abgebrochen. Nach einem Neustart erneut versuchen.' }
     if ($o -notmatch '(?i)completed successfully|restart') { throw (($o -split "`n" | Where-Object { $_ -match '(?i)error' } | Select-Object -First 1) + '').Trim() }
     Add-Undo @{ kind = 'feature'; label = "Komponente $Name entfernt"; name = $Name }
     "Komponente $Name entfernt" + $(if ($o -match '(?i)restart') { ' – wirkt nach Neustart' })

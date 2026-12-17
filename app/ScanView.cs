@@ -223,7 +223,8 @@ class ScanView : Control, Deco.IBackdrop
     /// Satz zum aktuellen Schritt, z. B. »Suche gerade Datenmüll«.
     static string Now(ScanStep s, bool scan)
     {
-        var l = scan ? (StepLine.TryGetValue(s.Name, out var x) ? x : "Prüfe " + s.Name) : "Erledige " + s.Name;
+        // Beim Umsetzen heißt ein Einzelpunkt nur »Ausführen« – dann den Aufgabentitel nennen
+        var l = scan ? (StepLine.TryGetValue(s.Name, out var x) ? x : "Prüfe " + s.Name) : "Erledige " + (s.Name == "Ausführen" ? s.Group : s.Name);
         int sp = l.IndexOf(' ');
         return sp > 0 ? l[..sp] + " gerade" + l[sp..] : l;
     }
@@ -241,9 +242,14 @@ class ScanView : Control, Deco.IBackdrop
                 ? (err == 0 ? $"Fertig – {Steps.Count} Prüfungen in {Theme.Dur(Steps.Sum(s => s.ElapsedMs) / 1000)}." : $"Fertig, {err} mit Fehler oder Zeitlimit (siehe Protokoll).")
                 : (err == 0 ? "Alles erledigt!" : $"Erledigt, {err} mit Fehler.");
         }
-        int pct = (int)Math.Round(Estimate().Pct * 100);
-        if (cur == null) return Mode == "scan" ? $"Gleich geht's los … {pct} %" : $"Lege los … {pct} %";
-        return Slow(cur) ? $"{Now(cur, Mode == "scan")} – dauert etwas länger … {pct} %" : $"{Now(cur, Mode == "scan")} … {pct} %";
+        // Die große Zahl links zeigt den Gesamtfortschritt; die Blase nur den aktuellen Punkt
+        if (cur == null) return Mode == "scan" ? "Gleich geht's los …" : "Lege los …";
+        int no = Steps.IndexOf(cur) + 1;
+        string part = cur.ExpectedMs > 0 && !Slow(cur)
+            ? $"{Math.Clamp((int)(cur.LiveMs / cur.ExpectedMs * 100), 1, 99)} %"
+            : $"läuft seit {Theme.Dur((int)(cur.LiveMs / 1000))}";
+        var now = Now(cur, Mode == "scan");
+        return Slow(cur) ? $"{now} – dauert etwas länger, {part}  ·  Punkt {no}/{Steps.Count}" : $"{now} … {part}  ·  Punkt {no}/{Steps.Count}";
     }
 
     /// Kurzer Status für Youmus Sprechblase in der Seitenleiste.

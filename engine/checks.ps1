@@ -25,11 +25,18 @@ function Get-BrowserTargets {
         @{ id = "br-$($b.key)-history"; browser = $b.name; bkind = 'history'; label = "$($b.name): Verlauf & Download-Liste"; min = 1MB; proc = $b.proc; files = $true; defoff = $true
            paths = @("$p\History", "$p\History-journal", "$p\Visited Links", "$p\Top Sites", "$p\Top Sites-journal", "$p\Shortcuts", "$p\Shortcuts-journal")
            note = 'Besuchte Seiten und die Liste der Downloads (nicht die Dateien selbst). Lesezeichen, Passwörter und Cookies bleiben.' }
+        # Cookies: nur auf Wunsch (standardmäßig aus) – danach ist man auf allen Webseiten abgemeldet
+        @{ id = "br-$($b.key)-cookies"; browser = $b.name; bkind = 'cookies'; label = "$($b.name): Cookies"; min = 1KB; proc = $b.proc; files = $true; defoff = $true
+           paths = @("$p\Network\Cookies", "$p\Network\Cookies-journal", "$p\Cookies", "$p\Cookies-journal")
+           note = 'Standardmäßig aus. Löscht die Anmeldungen und Einstellungen aller Webseiten – du musst dich danach überall neu einloggen. Gespeicherte Passwörter und Lesezeichen bleiben.' }
     }
     if (Test-Path "$L\Mozilla\Firefox\Profiles") {
         @{ id = 'br-firefox-cache'; browser = 'Firefox'; bkind = 'cache'; label = 'Firefox: Cache'; min = 20MB; proc = 'firefox'
            paths = @("$L\Mozilla\Firefox\Profiles\*\cache2", "$L\Mozilla\Firefox\Profiles\*\startupCache", "$L\Mozilla\Firefox\Profiles\*\jumpListCache")
            note = 'Logins, Cookies und Lesezeichen bleiben.' }
+        @{ id = 'br-firefox-cookies'; browser = 'Firefox'; bkind = 'cookies'; label = 'Firefox: Cookies'; min = 1KB; proc = 'firefox'; files = $true; defoff = $true
+           paths = @("$A\Mozilla\Firefox\Profiles\*\cookies.sqlite", "$A\Mozilla\Firefox\Profiles\*\cookies.sqlite-wal")
+           note = 'Standardmäßig aus. Löscht die Anmeldungen und Einstellungen aller Webseiten – du musst dich danach überall neu einloggen. Gespeicherte Passwörter und Lesezeichen bleiben.' }
     }
 }
 
@@ -873,9 +880,16 @@ function New-StepWorker {
 function Invoke-StepWorker($W, [scriptblock]$Step, [int]$Seconds) {
     $ps = [PowerShell]::Create(); $ps.Runspace = $W.Runspace
     [void]$ps.AddScript('param($s) try { $null = & ([scriptblock]::Create($s)) } catch { "ERR|$($_.Exception.Message)`n$($_.InvocationInfo.PositionMessage)" }').AddArgument($Step.ToString())
+    $t0 = Get-Date
     $h = $ps.BeginInvoke()
     if (-not $h.AsyncWaitHandle.WaitOne($Seconds * 1000)) {
         try { [void]$ps.BeginStop($null, $null) } catch {}
+        # Unterprozesse dieses Schritts (dism, winget, Installer …) mitbeenden, sonst laufen sie weiter
+        try {
+            foreach ($c in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$PID" -OperationTimeoutSec 10 -ErrorAction Stop | Where-Object { $_.CreationDate -ge $t0.AddSeconds(-1) })) {
+                & taskkill.exe /T /F /PID $c.ProcessId 2>$null | Out-Null
+            }
+        } catch {}
         return @{ TimedOut = $true; Error = $null }
     }
     $err = $null
