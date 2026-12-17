@@ -41,11 +41,36 @@ static class Program
             catch { /* UAC abgelehnt */ }
         }
 
+        // Unbehandelte Fehler: in crash.log schreiben, kurz melden und weiterlaufen statt den Standard-Dialog zu zeigen
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => ReportCrash(e.Exception, true);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => ReportCrash(e.ExceptionObject as Exception, false);
+        TaskScheduler.UnobservedTaskException += (_, e) => { ReportCrash(e.Exception, false); e.SetObserved(); };
+
         ApplicationConfiguration.Initialize();
         Application.SetColorMode(SystemColorMode.Dark);
         var form = new MainForm();
         // Fenster-/Taskleisten-Icon direkt aus der eingebetteten .ico (alle Größen) statt nur 32 px aus der exe
         try { using var s = typeof(Program).Assembly.GetManifestResourceStream("app.ico"); if (s != null) form.Icon = new Icon(s); } catch { }
         Application.Run(form);
+    }
+
+    static int crashes;
+    static void ReportCrash(Exception? ex, bool canContinue)
+    {
+        if (ex == null) return;
+        try
+        {
+            Directory.CreateDirectory(AppPaths.WorkDir);
+            File.AppendAllText(AppPaths.In("crash.log"), $"──── {DateTime.Now:yyyy-MM-dd HH:mm:ss}  {(canContinue ? "UI" : "Hintergrund")}\r\n{ex}\r\n\r\n");
+        }
+        catch { }
+        if (!canContinue || Interlocked.Increment(ref crashes) > 3) return; // nicht in eine Fehlerschleife aus Meldungen geraten
+        try
+        {
+            MessageBox.Show($"Ein interner Fehler ist aufgetreten, die App läuft weiter.\n\n{ex.GetType().Name}: {ex.Message}\n\nDetails stehen in crash.log im Ordner YoumuCompactor (%LOCALAPPDATA%).",
+                "Youmu Compactor", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch { }
     }
 }
