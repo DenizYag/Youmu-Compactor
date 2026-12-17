@@ -41,9 +41,9 @@ public partial class MainForm
     }
 
     // ---------------------------------------------------------------- Watchdog
-    // Die Engine bricht hängende Schritte selbst ab (Zeitlimit je Schritt). Fällt sie trotzdem aus
-    // (z. B. hängt PowerShell komplett), beendet die App sie hier: Schritt läuft deutlich über sein Limit
-    // oder es kommt sehr lange gar keine Zeile mehr.
+    // Die Engine bricht hängende Schritte selbst ab (Zeitlimit je Schritt, Leerlauf-Erkennung 3–5 min) und
+    // meldet Zwischenstände (@P). Die App greift nur ein, wenn die Engine selbst ausgefallen ist: Schritt deutlich
+    // über seinem Limit UND seit Minuten keine Zeile (auch kein @P), oder sehr lange völlig still.
     System.Windows.Forms.Timer? watchdog;
     DateTime stepSince = DateTime.Now, lastLine = DateTime.Now;
     int stepLimit = 600;
@@ -60,19 +60,22 @@ public partial class MainForm
     {
         if (engine is not { HasExited: false } || !busy) { watchdog?.Stop(); return; }
         var now = DateTime.Now;
-        bool stepOver = stepLimit > 0 && (now - stepSince).TotalSeconds > stepLimit + 120;
-        bool silent = stepLimit > 0 && (now - lastLine).TotalMinutes > 15;
+        double quiet = (now - lastLine).TotalMinutes;
+        bool stepOver = stepLimit > 0 && (now - stepSince).TotalSeconds > stepLimit + 300 && quiet > 5;
+        bool silent = stepLimit > 0 && quiet > 20;
         if (!stepOver && !silent) return;
         watchdog?.Stop();
-        txtLog.AppendText($"Watchdog: {ModeName(engineMode)} reagiert seit {(int)(now - stepSince).TotalSeconds} s nicht – wird beendet.\r\n");
+        txtLog.AppendText($"Watchdog: {ModeName(engineMode)} meldet sich seit {(int)(quiet * 60)} s nicht mehr – wird beendet.\r\n");
         cancelled = true;
         try { engine.Kill(true); } catch { }
+        Taskbar.Set(Handle, Taskbar.State.Error, scanView.Estimate().Pct);
         toast.Show($"{ModeName(engineMode)} hing und wurde beendet. Bitte erneut starten.", Theme.Red);
     }
 
     void RunEngine(string mode, Action<bool> done)
     {
         engineMode = mode; cancelled = false; gotDone = false;
+        try { File.Delete(Path.Combine(WorkDir, "skip.flag")); } catch { }
         SetBusy(true);
         txtLog.AppendText($"──── {DateTime.Now:HH:mm:ss}  {ModeName(mode)} ────\r\n");
         var psi = new ProcessStartInfo("powershell.exe",
@@ -117,18 +120,39 @@ public partial class MainForm
         toast.Show($"{ModeName(engineMode)} abgebrochen", Theme.Amber);
     }
 
+    /// »Überspringen«: schreibt skip.flag mit dem Index des laufenden Schritts; die Engine bricht ihn ab und meldet @E …|skip.
+    void SkipStep()
+    {
+        if (!busy || engine is not { HasExited: false }) return;
+        int i = scanView.RequestSkip();
+        if (i < 0) return;
+        try { File.WriteAllText(Path.Combine(WorkDir, "skip.flag"), i.ToString(), new UTF8Encoding(false)); txtLog.AppendText($"Überspringen angefordert: Schritt {i + 1}\r\n"); }
+        catch (Exception ex) { toast.Show("Überspringen nicht möglich: " + ex.Message, Theme.Red); }
+    }
+
     void HandleLine(string line)
     {
         var p = line.Split('|');
         lastLine = DateTime.Now;
+        static double Num(string[] a, int k) => a.Length > k && double.TryParse(a[k], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : 0;
         switch (p[0])
         {
             case "@T": if (engineMode == "scan" && p.Length > 1) scanView.Begin(p[1].Split(';')); break;
             case "@S":
                 stepSince = DateTime.Now; stepLimit = p.Length > 2 && int.TryParse(p[2], out var lim) ? lim : 600;
-                if (p.Length > 1 && int.TryParse(p[1], out var s) && s >= 0) scanView.StepStart(s);
+                if (p.Length > 1 && int.TryParse(p[1], out var s) && s >= 0) scanView.StepStart(s, Num(p, 3));
                 break;
-            case "@E": if (p.Length >= 4 && int.TryParse(p[1], out var i) && double.TryParse(p[2], out var ms)) { scanView.StepEnd(i, ms, p[3] == "ok"); stepSince = DateTime.Now; } break;
+            case "@E":
+                if (p.Length >= 4 && int.TryParse(p[1], out var i))
+                {
+                    scanView.StepEnd(i, Num(p, 2), p[3].Trim().ToLowerInvariant(), p.Length > 4 ? string.Join(" ", p.Skip(4)) : "");
+                    stepSince = DateTime.Now;
+                }
+                break;
+            case "@P":
+                // neu: @P|i|text; ältere Engine: @P|pct|text – beides landet als Zwischenstand beim laufenden Schritt
+                if (p.Length > 2) scanView.StepNote(int.TryParse(p[1], out var pi) ? pi : -1, string.Join("|", p.Skip(2)));
+                break;
             case "@D": engineDone?.Invoke(); break;
             case "@L": txtLog.AppendText((line.Length > 3 ? line[3..] : "") + "\r\n"); break;
             default: if (line.Trim().Length > 0) txtLog.AppendText("  " + line + "\r\n"); break;

@@ -269,3 +269,153 @@ class Toast : PaintedControl
         Txt.Draw(g, msg, f, new Rectangle(40, 0, Width - 50, Height - 2), Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
     }
 }
+
+/// Bericht nach dem Umsetzen (Stil wie NeonDialog): Fehler mit Grund und »Lösung suchen«, Umzüge mit Von/Nach,
+/// Punkte, die auf einen Neustart warten, Übersprungenes und ein Hinweis zu Updates.
+class ReportDialog : Form
+{
+    static readonly Dictionary<string, (string Head, Color C)> Sec = new()
+    {
+        ["err"] = ("NICHT GEKLAPPT", Theme.Red), ["timeout"] = ("ZEITLIMIT ERREICHT", Theme.Orange), ["skip"] = ("ÜBERSPRUNGEN", Theme.Mute),
+        ["reboot"] = ("WARTET AUF NEUSTART", Theme.Violet), ["move"] = ("VERSCHOBEN", Theme.Cyan), ["open"] = ("NICHT MEHR DRANGEKOMMEN", Theme.Dim),
+    };
+
+    static string Group(FixOutcome o) => o.State == "ok" && o.From.Length > 0 && o.To.Length > 0 ? "move" : o.State;
+
+    /// Zusammenfassung als Klartext (für reports\umsetzen-*.txt).
+    public static string Text(List<FixOutcome> outs, bool complete)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"Youmu Compactor – Umsetzen am {DateTime.Now:dd.MM.yyyy HH:mm}");
+        sb.AppendLine(Summary(outs, complete)).AppendLine();
+        foreach (var key in new[] { "err", "timeout", "move", "reboot", "skip", "open" })
+        {
+            var items = outs.Where(o => Group(o) == key).ToList();
+            if (items.Count == 0) continue;
+            sb.AppendLine($"== {Sec[key].Head} ({items.Count}) ==");
+            foreach (var o in items)
+            {
+                sb.AppendLine("- " + o.Title);
+                if (key == "move") sb.AppendLine($"    von: {o.From}").AppendLine($"    nach: {o.To}");
+                if (o.Msg.Length > 0) sb.AppendLine("    " + o.Msg.Replace("\n", " "));
+                if (o.Url.Length > 0 && key is "err" or "timeout") sb.AppendLine("    Lösung suchen: " + o.Url);
+            }
+            sb.AppendLine();
+        }
+        var ok = outs.Where(o => Group(o) == "ok").ToList();
+        if (ok.Count > 0)
+        {
+            sb.AppendLine($"== ERLEDIGT ({ok.Count}) ==");
+            foreach (var o in ok) sb.AppendLine("- " + o.Title + (o.Msg.Length > 0 ? " – " + o.Msg.Replace("\n", " ") : ""));
+            sb.AppendLine();
+        }
+        if (outs.Any(IsUpdate)) sb.AppendLine("Hinweis zu Updates: " + TaskList.UpdateNote);
+        return sb.ToString();
+    }
+
+    static bool IsUpdate(FixOutcome o) => o.Id.StartsWith("winget");
+
+    static string Summary(List<FixOutcome> outs, bool complete)
+    {
+        int ok = outs.Count(o => o.State is "ok" or "reboot"), bad = outs.Count(o => o.State is "err" or "timeout"), skip = outs.Count(o => o.State == "skip"), boot = outs.Count(o => o.State == "reboot");
+        var s = $"{ok} von {outs.Count} erledigt";
+        if (boot > 0) s += $" ({boot} {(boot == 1 ? "wirkt" : "wirken")} erst nach einem Neustart)";
+        if (bad > 0) s += $", {bad} nicht geklappt";
+        if (skip > 0) s += $", {skip} übersprungen";
+        s += ".";
+        if (!complete) s += " Der Vorgang wurde vorzeitig beendet – Details im Protokoll.";
+        return s;
+    }
+
+    /// Zeigt den Bericht; true = »Neu scannen«.
+    public static bool Show(IWin32Window owner, List<FixOutcome> outs, bool complete, string file)
+    {
+        using var d = new ReportDialog(outs, complete, file);
+        return d.ShowDialog(owner) == DialogResult.OK;
+    }
+
+    readonly FlowLayoutPanel list = new() { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, BackColor = Theme.Surface };
+
+    ReportDialog(List<FixOutcome> outs, bool complete, string file)
+    {
+        bool bad = outs.Any(o => o.State is "err" or "timeout") || !complete;
+        var accent = bad ? Theme.Amber : Theme.Lime;
+        FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
+        BackColor = Theme.Surface; ForeColor = Theme.Text; Font = Theme.Ui(10f); KeyPreview = true;
+        Padding = new Padding(28, 22, 28, 18);
+        Size = new Size(820, 640);
+
+        var head = new Panel { Dock = DockStyle.Top, Height = 82, BackColor = Theme.Surface };
+        var summary = Summary(outs, complete);
+        head.Paint += (_, e) =>
+        {
+            var g = e.Graphics; Theme.Hq(g);
+            using var f = Theme.Display(14f); Theme.GlowText(g, "FERTIG – DEIN BERICHT", f, accent, new PointF(0, 4), 5);
+            using var sf = Theme.Ui(9.5f);
+            Txt.Draw(g, summary, sf, new Rectangle(2, 36, head.Width - 4, 36), Theme.Text, TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+            Deco.Leaf(g, new PointF(head.Width - 40, 14), 8, 30, Theme.LeafOrange, 150);
+            Deco.Divider(g, 0, head.Width - 10, head.Height - 6, accent);
+        };
+
+        int W() => Math.Max(300, list.ClientSize.Width - 24);
+        void Add(Control c) { c.Margin = new Padding(0, 0, 0, 2); list.Controls.Add(c); }
+        Label L(string text, Font f, Color c, int top = 0) => new() { Text = text, Font = f, ForeColor = c, AutoSize = true, MaximumSize = new Size(W(), 0), Padding = new Padding(0, top, 0, 0), BackColor = Theme.Surface, UseMnemonic = false };
+        var headF = Theme.Ui(8.5f, FontStyle.Bold); var titF = Theme.Ui(10f, FontStyle.Bold); var msgF = Theme.Ui(9f);
+
+        Load += (_, _) =>
+        {
+            foreach (var key in new[] { "err", "timeout", "move", "reboot", "skip", "open" })
+            {
+                var items = outs.Where(o => Group(o) == key).ToList();
+                if (items.Count == 0) continue;
+                var (h, c) = Sec[key];
+                Add(L($"{h}  ·  {items.Count}", headF, c, 12));
+                foreach (var o in items)
+                {
+                    Add(L(o.Title, titF, Theme.Text, 4));
+                    if (key == "move") Add(L($"von  {o.From}\nnach  {o.To}", msgF, Theme.Cyan));
+                    var msg = o.Msg.Length > 0 ? o.Msg : key switch { "skip" => "Übersprungen.", "reboot" => "Erledigt – wirkt nach dem nächsten Neustart.", "open" => "Wurde wegen des Abbruchs nicht mehr ausgeführt.", _ => "" };
+                    if (msg.Length > 0) Add(L(msg, msgF, key is "err" or "timeout" ? Theme.A(Theme.Amber, 230) : Theme.Mute));
+                    if (o.Url.Length > 0 && key is "err" or "timeout")
+                    {
+                        var url = o.Url;
+                        var link = new LinkLabel { Text = "Lösung suchen (Websuche nach dem Hersteller-Update)", Font = msgF, AutoSize = true, LinkColor = Theme.Cyan, ActiveLinkColor = Theme.Magenta, VisitedLinkColor = Theme.Violet, BackColor = Theme.Surface, Padding = new Padding(0, 2, 0, 4) };
+                        link.LinkClicked += (_, _) => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch { } };
+                        Add(link);
+                    }
+                }
+            }
+            var ok = outs.Where(o => Group(o) == "ok").ToList();
+            if (ok.Count > 0)
+            {
+                Add(L($"ERLEDIGT  ·  {ok.Count}", headF, Theme.Lime, 12));
+                Add(L(string.Join("\n", ok.Take(40).Select(o => "✓  " + o.Title)) + (ok.Count > 40 ? $"\n… und {ok.Count - 40} weitere (siehe Textbericht)" : ""), msgF, Theme.Mute));
+            }
+            if (outs.Any(IsUpdate)) { Add(L("GUT ZU WISSEN", headF, Theme.Cyan, 12)); Add(L(TaskList.UpdateNote, msgF, Theme.Text)); }
+            if (file.Length > 0) Add(L("Bericht gespeichert: " + Path.GetFileName(file) + " (im Ordner »reports«)", msgF, Theme.Dim, 12));
+        };
+
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Surface, Padding = new Padding(0, 8, 0, 0) };
+        var yes = new NeonButton("Neu scannen", true) { Width = 160, Accent = accent, Margin = new Padding(10, 0, 0, 0) };
+        var no = new NeonButton("Später") { Width = 120, Margin = new Padding(0) };
+        yes.Click += (_, _) => { DialogResult = DialogResult.OK; Close(); };
+        no.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
+        bar.Controls.Add(yes); bar.Controls.Add(no);
+        if (file.Length > 0)
+        {
+            var open = new NeonButton("Textbericht öffnen") { Width = 180, Margin = new Padding(0, 0, 10, 0) };
+            open.Click += (_, _) => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = true }); } catch { } };
+            bar.Controls.Add(open);
+        }
+        Controls.Add(list); Controls.Add(bar); Controls.Add(head);
+        KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); } };
+        Shown += (_, _) => yes.Focus();
+        Win.Round(this);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        using var p = new Pen(Theme.A(Theme.Cyan, 90)); e.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+    }
+}

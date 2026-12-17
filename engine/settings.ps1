@@ -267,29 +267,71 @@ function Test-Sensors {
 }
 
 # ---------------------------------------------------------------- Treiber
+# Herstellerseiten für Treiber (allgemeine Download-Seiten, keine Modellnamen). Ohne eigene Endkunden-Seite
+# (Realtek, MediaTek, Qualcomm, Broadcom …) liefert der PC-/Mainboard-Hersteller die Treiber → Supportseite + Websuche.
+$script:DriverVendors = @(
+    @{ rx = 'NVIDIA'; name = 'NVIDIA'; url = 'https://www.nvidia.com/de-de/drivers/' }
+    @{ rx = 'Advanced Micro Devices|\bAMD\b|ATI Technologies'; name = 'AMD'; url = 'https://www.amd.com/de/support/download/drivers.html' }
+    @{ rx = 'Killer'; name = 'Killer (Intel)'; url = 'https://www.intel.de/content/www/de/de/support/detect.html' }
+    @{ rx = 'Intel'; name = 'Intel'; url = 'https://www.intel.de/content/www/de/de/support/detect.html' }
+    @{ rx = 'Marvell|Aquantia'; name = 'Marvell'; url = 'https://www.marvell.com/support/downloads.html' }
+    @{ rx = 'Realtek'; name = 'Realtek'; url = '' }
+    @{ rx = 'MediaTek|Ralink'; name = 'MediaTek'; url = '' }
+    @{ rx = 'Qualcomm|Atheros'; name = 'Qualcomm'; url = '' }
+    @{ rx = 'Broadcom'; name = 'Broadcom'; url = '' }
+)
+
 function Test-Drivers {
     Set-ScanProgress $Sync.Progress 'Treiber werden analysiert …'
-    $drv = @(Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | Where-Object DeviceName)
     $now = Get-Date
-    $pick = {
-        param($cls, $rx)
-        @($drv | Where-Object { $_.DeviceClass -in $cls -and (-not $rx -or $_.DeviceName -match $rx) } | Sort-Object DeviceName -Unique)
+    $cls = @{ DISPLAY = 'Grafik'; NET = 'Netzwerk'; MEDIA = 'Audio'; SYSTEM = 'Chipsatz'; BLUETOOTH = 'Bluetooth'; USB = 'USB'; HDC = 'Speicher'; SCSIADAPTER = 'Speicher' }
+    $drv = @()
+    try {
+        $drv = @(Get-CimInstance Win32_PnPSignedDriver -Property DeviceName, DeviceClass, DeviceID, DriverVersion, DriverDate, DriverProviderName, Manufacturer -OperationTimeoutSec 45 -ErrorAction Stop |
+                Where-Object { $_.DeviceName -and $cls.ContainsKey("$($_.DeviceClass)") })
+    } catch {
+        Add-Finding software drv-overview 'Treiberliste nicht lesbar' 'info' "$($_.Exception.Message)" 'Windows hat die Treiberliste nicht rechtzeitig geliefert. Nach einem Neustart erneut scannen.'
     }
-    $groups = [ordered]@{
-        'Grafik'      = & $pick @('DISPLAY') 'NVIDIA|AMD|Radeon|Intel|Arc'
-        'Netzwerk'    = & $pick @('NET') 'Ethernet|Wi-?Fi|Wireless|WLAN|Realtek|Intel|Killer|MediaTek|Qualcomm|Broadcom|Gigabit|2\.5G'
-        'Audio'       = & $pick @('MEDIA') 'Realtek|High Definition Audio|Nahimic|SteelSeries|Creative|NVIDIA'
-        'Speicher'    = & $pick @('SCSIADAPTER', 'HDC') 'NVM|SATA|AHCI|RAID|Storage'
-        'Chipsatz'    = & $pick @('SYSTEM') 'SMBus|PSP|GPIO|AMD.*(PCI|Chipset|I2C|Ryzen)|Intel.*(Management|Serial IO|Chipset|SMBus)|PCI Express Root'
-        'Bluetooth'   = & $pick @('BLUETOOTH') ''
+    # Nur echte Hardware (PCI, USB, HD-Audio, ACPI, Bluetooth …), keine virtuellen Geräte (ROOT\, SWD\: virtuelle Soundkarten, VPN-Adapter …)
+    $hw = @($drv | Where-Object { "$($_.DeviceID)" -notmatch '^(ROOT|SWD|SW)\\' })
+    $vendorOf = {
+        param($d)
+        $s = "$($d.DriverProviderName) $($d.Manufacturer) $($d.DeviceName)"
+        foreach ($v in $script:DriverVendors) { if ($s -match $v.rx) { return $v } }
+        $null
     }
-    $lines = foreach ($g in $groups.Keys) {
-        foreach ($d in ($groups[$g] | Select-Object -First 6)) {
-            $age = if ($d.DriverDate) { [int]($now - $d.DriverDate).TotalDays } else { -1 }
-            '{0,-10} {1:yyyy-MM-dd}  {2,-16} {3}  [{4}]' -f $g, $d.DriverDate, $d.DriverVersion, $d.DeviceName, $d.DriverProviderName
-        }
+    $isMs = { param($d) "$($d.DriverProviderName)" -match '^Microsoft' }
+    # Zeilen je Gerät (gleicher Name + Version zusammengefasst, z. B. mehrere Chipsatz-Geräte)
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($g in @($hw | Group-Object { "$($_.DeviceClass)|$($_.DeviceName)|$($_.DriverVersion)" })) {
+        $d = $g.Group[0]
+        $c = "$($d.DeviceClass)"
+        # Microsoft-Standardtreiber für USB/Chipsatz/Speicher sind normal und tragen feste Altdaten (2006) → nicht auflisten
+        if ((& $isMs $d) -and $c -in 'USB', 'SYSTEM', 'HDC', 'SCSIADAPTER') { continue }
+        # HDMI-Audio der Grafikkarte gehört zum Grafiktreiber
+        if ($c -eq 'MEDIA' -and "$($d.DeviceName)" -match '(?i)(NVIDIA|AMD|Intel).*(High Definition Audio|Display Audio)') { continue }
+        $age = if ($d.DriverDate) { [int]($now - $d.DriverDate).TotalDays } else { -1 }
+        $limit = if ($c -eq 'DISPLAY') { 183 } else { 365 }
+        $v = & $vendorOf $d
+        $old = (-not (& $isMs $d)) -and $age -gt $limit -and $c -notin 'HDC', 'SCSIADAPTER'
+        $rows.Add([pscustomobject]@{ Grp = $cls[$c]; Class = $c; Name = "$($d.DeviceName)"; Count = $g.Count; Version = "$($d.DriverVersion)"; Date = $d.DriverDate; Age = $age; Provider = "$($d.DriverProviderName)"; Vendor = $v; Old = $old; Ms = [bool](& $isMs $d) })
     }
-    Add-Finding software drv-overview 'Treiber-Übersicht (wichtige Komponenten)' 'info' ($lines -join "`n") 'Datum, Version und Anbieter der wichtigsten Treiber. »Microsoft« als Anbieter heißt: Windows-Standardtreiber statt Herstellertreiber.'
+    $order = @{ 'Grafik' = 0; 'Chipsatz' = 1; 'Netzwerk' = 2; 'Audio' = 3; 'Bluetooth' = 4; 'USB' = 5; 'Speicher' = 6 }
+    $rows = @($rows | Sort-Object { $order[$_.Grp] }, Name)
+    $board = Get-PcVendor
+    $hint = {
+        param($r)
+        if ($r.Ms) { return 'Windows-Standardtreiber' }
+        if ($r.Class -in 'HDC', 'SCSIADAPTER') { return 'Herstellertreiber (nur zur Info)' }
+        if (-not $r.Old) { return 'aktuell genug' }
+        $where = if ($r.Vendor -and $r.Vendor.url) { "neuere Version bei $($r.Vendor.name) prüfen" } elseif ($board.Known) { "neuere Version beim PC-/Mainboard-Hersteller ($($board.Name)) prüfen" } else { 'neuere Version beim Hersteller suchen' }
+        "{0:N1} Jahre alt – {1}" -f ($r.Age / 365), $where
+    }
+    $fmt = { param($r) '{0}: {1}{2} – {3} – {4} – {5}' -f $r.Grp, $r.Name, $(if ($r.Count -gt 1) { " ($($r.Count)×)" } else { '' }), $r.Version, $(if ($r.Date) { '{0:dd.MM.yyyy}' -f $r.Date } else { 'Datum unbekannt' }), (& $hint $r) }
+    $oldRows = @($rows | Where-Object { $_.Old -and $_.Class -ne 'DISPLAY' })   # Grafik: eigener Fund »drv-gpu«
+    if ($rows.Count) {
+        Add-Finding software drv-overview ("Treiber-Analyse: {0} Geräte, {1} älter als ein Jahr" -f $rows.Count, $oldRows.Count) 'info' (($rows | ForEach-Object { & $fmt $_ }) -join "`n") 'Name – Version – Datum – Hinweis der Treiber für Grafik, Chipsatz, Netzwerk, Audio, Bluetooth und USB. »Windows-Standardtreiber« heißt: Treiber von Microsoft statt vom Gerätehersteller. Grafik gilt nach 6 Monaten als alt, alles andere nach einem Jahr.'
+    }
 
     # Treiber automatisch über Windows Update: die Suche beim Scan (Test-Performance, Fund »drv-wu«) liefert die Liste.
     # Hat sie nicht geantwortet, trotzdem die Aktion anbieten – sie sucht dann selbst (mit Zeitlimit).
@@ -300,13 +342,23 @@ function Test-Drivers {
         $wuFix = New-Fix 'wu-install:drivers' 'Treiber über Windows Update aktualisieren' -Admin -Risk medium -Note 'Still im Hintergrund, höchstens 20 Minuten.'
     } elseif ($wuF.sev -ne 'ok') { $wuFix = New-Fix 'wu-install:drivers' 'Treiber über Windows Update aktualisieren' -Admin -Risk medium -Note 'Still im Hintergrund, höchstens 20 Minuten.' }
 
-    # Generische Microsoft-Treiber für Hardware, die einen Herstellertreiber hat
-    foreach ($g in 'Netzwerk', 'Audio') {
-        foreach ($d in $groups[$g]) {
-            if ($d.DriverProviderName -match 'Microsoft' -and $d.DeviceName -match 'Realtek|Intel|Killer|MediaTek') {
-                Add-Finding software "drv-generic-$($d.DeviceName)" ("Windows-Standardtreiber für {0}" -f $d.DeviceName) 'low' "Anbieter: $($d.DriverProviderName), $($d.DriverVersion)" 'Der Herstellertreiber bringt oft mehr Funktionen und bessere Stabilität.' (@($wuFix) + @(New-Fix "open:$(Get-BoardSupportUrl)" ("Supportseite öffnen ({0})" -f (Get-PcVendor).Name)))
-            }
+    # Alte Herstellertreiber: ein Fund je Hersteller mit Liste und Link zur Herstellerseite (sonst Supportseite + Websuche)
+    foreach ($g in @($oldRows | Group-Object { if ($_.Vendor) { $_.Vendor.name } else { $_.Provider } })) {
+        $v = $g.Group[0].Vendor
+        $key = ($g.Name -replace '[^\w]', '').ToLower()
+        $fx = @(); if ($wuFix) { $fx += $wuFix }
+        if ($v -and $v.url) { $fx += New-Fix "open:$($v.url)" ("Treiberseite von {0} öffnen" -f $v.name) }
+        else {
+            if ($board.Known) { $fx += New-Fix "open:$($board.Url)" ("Supportseite öffnen ({0})" -f $board.Name) }
+            foreach ($r in ($g.Group | Select-Object -First 3)) { $fx += New-Fix ('open:https://www.bing.com/search?q=' + [uri]::EscapeDataString("$($r.Name) driver download")) ("Treiber suchen: {0}" -f $r.Name) }
         }
+        $where = if ($v -and $v.url) { "Neuere Versionen gibt es auf der Treiberseite von $($v.name)." } else { "Diese Treiber liefert meist der PC- bzw. Mainboard-Hersteller (Supportseite, Bereich »Treiber«); sonst hilft die Websuche nach dem Gerätenamen." }
+        Add-Finding software "drv-age-$key" ("{0} {1}-Treiber älter als ein Jahr" -f $g.Count, $g.Name) 'low' (($g.Group | ForEach-Object { & $fmt $_ }) -join "`n") ("Neuere Treiber beheben oft Fehler und Verbindungsabbrüche. $where" + $(if ($wuFix) { ' Bequemer Weg: Windows Update, das geprüfte Herstellertreiber mitbringt.' } else { '' })) $fx
+    }
+
+    # Generische Microsoft-Treiber für Hardware, die einen Herstellertreiber hat
+    foreach ($r in @($rows | Where-Object { $_.Ms -and $_.Class -in 'NET', 'MEDIA' -and $_.Name -match 'Realtek|Intel|Killer|MediaTek|Qualcomm|Broadcom' })) {
+        Add-Finding software "drv-generic-$($r.Name)" ("Windows-Standardtreiber für {0}" -f $r.Name) 'low' "Anbieter: $($r.Provider), $($r.Version)" 'Der Herstellertreiber bringt oft mehr Funktionen und bessere Stabilität.' (@($wuFix) + @(New-Fix "open:$($board.Url)" ("Supportseite öffnen ({0})" -f $board.Name)))
     }
     # Chipsatztreiber
     $cpu = (Get-CpuCached).Manufacturer
@@ -324,25 +376,22 @@ function Test-Drivers {
         Add-Finding software drv-chipset 'Intel-Chipsatz: Treiber über Intel Driver & Support Assistant aktuell halten' 'info' '' '' @(New-Fix 'open:https://www.intel.de/content/www/de/de/support/detect.html' 'Intel-Assistent öffnen')
     }
     # Grafiktreiber-Empfehlung (ein winget-Treiberpaket des Herstellers hängt Test-ProgramUpdates als empfohlene Aktion vorne an)
-    foreach ($g in $groups['Grafik']) {
+    foreach ($g in @($hw | Where-Object { $_.DeviceClass -eq 'DISPLAY' -and $_.DeviceName -match 'NVIDIA|AMD|Radeon|Intel|Arc' } | Sort-Object DeviceName -Unique)) {
         $age = if ($g.DriverDate) { [int]($now - $g.DriverDate).TotalDays } else { 0 }
+        $dt = if ($g.DriverDate) { ', vom {0:dd.MM.yyyy}' -f $g.DriverDate } else { '' }
         if ($g.DeviceName -match 'NVIDIA') { $Sync.Data.GpuVendor = 'NVIDIA' } elseif ($g.DeviceName -match 'AMD|Radeon') { $Sync.Data.GpuVendor = 'AMD' } elseif ($g.DeviceName -match 'Intel|Arc') { if (-not $Sync.Data.GpuVendor) { $Sync.Data.GpuVendor = 'Intel' } }
+        $sev = if ($age -gt 183) { 'low' } else { 'ok' }
         if ($g.DeviceName -match 'NVIDIA') {
             $app = Test-Path "$env:ProgramFiles\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe"
-            $fx = if ($app) { @(New-Fix "start-app:$env:ProgramFiles\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe" 'NVIDIA App öffnen (Treiber-Update)') } else { @(New-Fix 'open:https://www.nvidia.com/de-de/software/nvidia-app/' 'NVIDIA App herunterladen') }
-            $sev = if ($age -gt 120) { 'low' } else { 'ok' }
-            Add-Finding software drv-gpu ("NVIDIA-Treiber {0} ({1} Tage alt)" -f $g.DriverVersion, $age) $sev '' $(if ($sev -ne 'ok') { 'NVIDIA veröffentlicht etwa monatlich Treiber mit Spiele-Optimierungen. In der NVIDIA App »Game Ready«-Treiber installieren (Studio-Treiber nur für Kreativ-Apps).' } else { 'Aktuell genug.' }) $fx
+            $fx = @(if ($app) { New-Fix "start-app:$env:ProgramFiles\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe" 'NVIDIA App öffnen (Treiber-Update)' } else { New-Fix 'open:https://www.nvidia.com/de-de/software/nvidia-app/' 'NVIDIA App herunterladen' })
+            $fx += New-Fix 'open:https://www.nvidia.com/de-de/drivers/' 'NVIDIA-Treiberseite öffnen'
+            Add-Finding software drv-gpu ("NVIDIA-Treiber {0} ({1} Tage alt{2})" -f $g.DriverVersion, $age, $dt) $sev "$($g.DeviceName)" $(if ($sev -ne 'ok') { 'Älter als 6 Monate. NVIDIA veröffentlicht etwa monatlich Treiber mit Spiele-Optimierungen. In der NVIDIA App »Game Ready«-Treiber installieren (Studio-Treiber nur für Kreativ-Apps).' } else { 'Aktuell genug.' }) $fx
         } elseif ($g.DeviceName -match 'AMD|Radeon') {
-            $sev = if ($age -gt 120) { 'low' } else { 'ok' }
-            Add-Finding software drv-gpu ("AMD-Grafiktreiber {0} ({1} Tage alt)" -f $g.DriverVersion, $age) $sev '' $(if ($sev -ne 'ok') { 'In »AMD Software: Adrenalin Edition« unter »Treiber & Software« die empfohlene (nicht die optionale) Version installieren.' } else { 'Aktuell genug.' }) @(New-Fix 'open:https://www.amd.com/de/support/download/drivers.html' 'AMD-Treiberseite öffnen')
-        } elseif ($g.DeviceName -match 'Intel|Arc' -and -not ($Sync.Findings | Where-Object { $_.id -eq 'drv-gpu' })) {
-            $sev = if ($age -gt 180) { 'low' } else { 'ok' }
-            Add-Finding software drv-gpu ("Intel-Grafiktreiber {0} ({1} Tage alt)" -f $g.DriverVersion, $age) $sev '' $(if ($sev -ne 'ok') { 'Mit dem »Intel Driver & Support Assistant« die aktuelle Version installieren. Bei Notebooks liefert oft der PC-Hersteller angepasste Treiber.' } else { 'Aktuell genug.' }) @(New-Fix 'open:https://www.intel.de/content/www/de/de/support/detect.html' 'Intel-Assistent öffnen')
+            Add-Finding software drv-gpu ("AMD-Grafiktreiber {0} ({1} Tage alt{2})" -f $g.DriverVersion, $age, $dt) $sev "$($g.DeviceName)" $(if ($sev -ne 'ok') { 'Älter als 6 Monate. In »AMD Software: Adrenalin Edition« unter »Treiber & Software« die empfohlene (nicht die optionale) Version installieren.' } else { 'Aktuell genug.' }) @(New-Fix 'open:https://www.amd.com/de/support/download/drivers.html' 'AMD-Treiberseite öffnen')
+        } elseif (-not ($Sync.Findings | Where-Object { $_.id -eq 'drv-gpu' })) {
+            Add-Finding software drv-gpu ("Intel-Grafiktreiber {0} ({1} Tage alt{2})" -f $g.DriverVersion, $age, $dt) $sev "$($g.DeviceName)" $(if ($sev -ne 'ok') { 'Älter als 6 Monate. Mit dem »Intel Driver & Support Assistant« die aktuelle Version installieren. Bei Notebooks liefert oft der PC-Hersteller angepasste Treiber.' } else { 'Aktuell genug.' }) @(New-Fix 'open:https://www.intel.de/content/www/de/de/support/detect.html' 'Intel-Assistent öffnen')
         }
     }
-    # Uralte Drittanbieter-Treiber
-    $old = @($drv | Where-Object { $_.DriverProviderName -and $_.DriverProviderName -notmatch 'Microsoft' -and $_.DriverDate -and $_.DriverDate -lt $now.AddYears(-5) -and $_.DeviceClass -in 'NET', 'DISPLAY', 'MEDIA', 'HDC', 'SCSIADAPTER', 'USB', 'BLUETOOTH', 'SYSTEM' } | Sort-Object DeviceName -Unique)
-    if ($old.Count) { Add-Finding software drv-old "$($old.Count) Treiber älter als 5 Jahre" 'low' (($old | Select-Object -First 20 | ForEach-Object { '{0:yyyy}  {1}  ({2} {3})' -f $_.DriverDate, $_.DeviceName, $_.DriverProviderName, $_.DriverVersion }) -join "`n") 'Windows Update kennt oft neuere, geprüfte Versionen; sonst auf der Supportseite des PC- bzw. Mainboard-Herstellers schauen.' (@($wuFix) + @(New-Fix "open:$(Get-BoardSupportUrl)" ("Supportseite öffnen ({0})" -f (Get-PcVendor).Name))) }
 }
 
 # Hersteller-Tabelle (allgemein, keine Modellnamen im Code): Supportseite, BIOS-Taste, Update-Werkzeug.

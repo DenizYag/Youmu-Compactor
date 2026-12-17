@@ -27,8 +27,14 @@
   <ItemGroup>
     <EmbeddedResource Include="..\engine\*.ps1;..\engine\sensors.cs" LogicalName="engine\%(Filename)%(Extension)" />
     <Compile Include="..\engine\sensors.cs" Link="sensors.cs" />
+    <!-- das gewählte Programm-Icon (app.ico bzw. assets\youmu.ico) auch fürs Fenster/die Taskleiste -->
+    <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="app.ico" />
     <EmbeddedResource Include="assets\youmu.png" LogicalName="assets\youmu.png" Condition="Exists('assets\youmu.png')" />
     <EmbeddedResource Include="assets\youmu2.png" LogicalName="assets\youmu2.png" Condition="Exists('assets\youmu2.png')" />
+    <!-- weitere Posen (staunend, verschmitzt, fröhlich), Schrift entfernt; ebenfalls nicht im Repo -->
+    <EmbeddedResource Include="assets\youmu-wow.png" LogicalName="assets\youmu-wow.png" Condition="Exists('assets\youmu-wow.png')" />
+    <EmbeddedResource Include="assets\youmu-hehe.png" LogicalName="assets\youmu-hehe.png" Condition="Exists('assets\youmu-hehe.png')" />
+    <EmbeddedResource Include="assets\youmu-yes.png" LogicalName="assets\youmu-yes.png" Condition="Exists('assets\youmu-yes.png')" />
   </ItemGroup>
 
 </Project>

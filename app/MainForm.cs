@@ -113,6 +113,7 @@ public partial class MainForm : Form
         overview.BtnFix.Click += (_, _) => StartFix();
         overview.BtnTasks.Click += (_, _) => ShowPage("results");
         scanView.BtnCancel.Click += (_, _) => CancelEngine();
+        scanView.BtnSkip.Click += (_, _) => SkipStep();
 
         BuildResults();
         BuildSensors();
@@ -253,7 +254,7 @@ public partial class MainForm : Form
         busy = b;
         overview.BtnScan.Enabled = !b; btnUndo.Enabled = !b; taskList.Locked = b;
         overview.BtnScan.Text = b ? "LÄUFT …" : "VOLLSTÄNDIGER SCAN";
-        if (b) statusTimer.Start(); else { statusTimer.Stop(); title.Status = null; title.Progress = -1; nav.Badges.Remove("scan"); nav.Invalidate(); title.Invalidate(); }
+        if (b) statusTimer.Start(); else { statusTimer.Stop(); if (IsHandleCreated) Taskbar.Set(Handle, Taskbar.State.None); title.Status = null; title.Progress = -1; nav.Badges.Remove("scan"); nav.Invalidate(); title.Invalidate(); }
         UpdateFixButton();
         UpdateMascot();
     }
@@ -265,7 +266,15 @@ public partial class MainForm : Form
         title.Status = steps ? $"{ModeName(engineMode).ToUpperInvariant()}  {(int)(pct * 100)}%  ·  ~{Theme.Dur(remain)}" : $"{ModeName(engineMode).ToUpperInvariant()} …";
         title.Progress = steps ? pct : -1;
         nav.Badges["scan"] = steps ? $"{(int)(pct * 100)}%" : "…";
-        YoumuLive();
+        // Taskleiste: grün = läuft, gelb = hängt gerade länger oder es gab Fehler (läuft aber weiter)
+        if (steps)
+        {
+            var cur = scanView.Current;
+            bool warn = (cur != null && (ScanView.Slow(cur) || cur.SkipReq)) || scanView.Steps.Any(s => s.Bad);
+            Taskbar.Set(Handle, warn ? Taskbar.State.Paused : Taskbar.State.Normal, pct);
+        }
+        else Taskbar.Set(Handle, Taskbar.State.Indeterminate);
+        YoumuProgress();
         title.Invalidate(); nav.Invalidate();
     }
 
@@ -291,26 +300,31 @@ public partial class MainForm : Form
         if (chosen.Any(t => t.Kind == "plan" || t.Active.Any(m => t.PickOf(m).StartsWith("move-")))) sb.Append("Verschieben dauert je nach Größe einige Minuten – betroffene Spiele solange nicht starten. ");
         if (chosen.Any(t => t.Active.Any(m => t.PickOf(m).StartsWith("uninstall:")))) sb.Append("Deinstallationen laufen still, wo möglich. ");
         sb.Append(Program.IsAdmin ? "Vorher wird ein Wiederherstellungspunkt erstellt; alles Wichtige lässt sich unter »Rückgängig« zurücksetzen." : "Ohne Adminrechte werden nur die Punkte erledigt, die keine brauchen.");
+        var preview = chosen.SelectMany(t => t.Active.Select(m => (Id: t.PickOf(m), m.Bytes))).GroupBy(x => x.Id)
+            .Select(g => (g.Key, g.Sum(x => x.Bytes), g.Key.StartsWith("winget-all") ? UpdateCount() : 1));
+        sb.Insert(0, $"Dauert voraussichtlich etwa {Theme.Dur(ScanView.ForecastSec(preview))} (Updates, Windows Update und Systemprüfungen brauchen am längsten). ");
         if (!FixConfirm.Ask(this, chosen, sb.ToString())) { UpdateFixButton(); return; }
         chosen = chosen.Where(t => t.WillRun).ToList();
         UpdateFixButton();
-        var steps = chosen.SelectMany(t => t.Active.Select(m => (Id: t.PickOf(m), Label: $"{t.Title}>{(t.Members.Count > 1 ? m.STitle : "Ausführen")}"))).GroupBy(x => x.Id).Select(g => g.First()).ToList();
+        var steps = chosen.SelectMany(t => t.Active.Select(m => (Id: t.PickOf(m), Label: $"{t.Title}>{(t.Members.Count > 1 ? m.STitle : "Ausführen")}", m.Bytes)))
+            .GroupBy(x => x.Id).Select(g => (g.First().Id, g.First().Label, Bytes: g.Sum(x => x.Bytes), Count: g.Key.StartsWith("winget-all") ? UpdateCount() : 1)).ToList();
         try { File.WriteAllText(Path.Combine(WorkDir, "ids.json"), JsonSerializer.Serialize(steps.Select(x => x.Id)), new UTF8Encoding(false)); }
         catch (Exception ex) { toast.Show("Konnte Auswahl nicht speichern: " + ex.Message, Theme.Red); return; }
         try { File.Delete(Path.Combine(WorkDir, "fixresults.json")); } catch { }
         scanView.Mode = "fix";
-        scanView.Begin(steps.Select(x => x.Label).ToArray());
+        scanView.BeginFix(steps);
         ShowPage("scan");
-        youmu.Say($"Erledige {chosen.Count} Aufgaben …", Mascot.Mood.Busy);
+        youmu.Say($"Erledige {chosen.Count} Aufgaben – rund {Theme.Dur(scanView.Estimate().RemainSec)}.", Mascot.Mood.Busy);
         RunEngine("fix", complete =>
         {
             LoadFixResults();
-            int ok = fixResults.Values.Count(r => r.Ok), bad = fixResults.Count - ok;
+            var outs = Outcomes(steps.Select(x => x.Id).ToList());
+            int ok = outs.Count(o => o.State is "ok" or "reboot"), bad = outs.Count(o => o.State is "err" or "timeout");
             if (!complete) bad = Math.Max(1, bad);
-            youmu.Say(bad == 0 ? $"Fertig – {ok} erledigt!" : $"{ok} erledigt, {bad} mit Fehler (Details in der Aufgabe).", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
+            youmu.Say(bad == 0 ? $"Fertig – {ok} erledigt!" : $"{ok} erledigt, {bad} mit Fehler (Gründe im Bericht).", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
             RefreshTaskStatus(); BuildTasks();
-            var msg = (complete ? "" : "Der Vorgang wurde vorzeitig beendet – Details im Protokoll.\n\n") + $"{ok} erledigt" + (bad > 0 ? $", {bad} mit Fehler (steht bei der Aufgabe)" : "") + ".\n\nJetzt neu scannen, um den neuen Stand zu sehen?";
-            if (NeonDialog.Ask(this, "Fertig", msg, "Neu scannen", "Später", bad > 0 ? Theme.Amber : Theme.Lime, bad > 0 ? Mascot.Mood.Worried : Mascot.Mood.Happy)) StartScan();
+            var file = WriteFixReport(outs, complete);
+            if (ReportDialog.Show(this, outs, complete, file)) StartScan();
             else ShowPage("results");
         });
     }
@@ -346,7 +360,7 @@ public partial class MainForm : Form
                 {
                     Kind = kind, Group = Str(f, "group"), STitle = Str(f, "stitle") is { Length: > 0 } st ? st : Str(f, "title"),
                     SWhy = Str(f, "swhy") is { Length: > 0 } sw ? sw : Str(f, "rec"), Todo = Str(f, "todo"), Pick = pick, DefOff = f.TryGetProperty("defoff", out var dof) && dof.ValueKind == JsonValueKind.True,
-                    Icon = Str(f, "icon"), Sub = Str(f, "sub"),
+                    Icon = Str(f, "icon"), Sub = Str(f, "sub"), Pending = Bool(f, "pending"),
                     Ready = f.TryGetProperty("ready", out var rd) ? rd.ValueKind == JsonValueKind.True : fixes.Any(x => x.Id == pick && x.Available)
                 };
             }).ToList();
@@ -399,7 +413,12 @@ public partial class MainForm : Form
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(WorkDir, "fixresults.json"), Encoding.UTF8));
             if (doc.RootElement.TryGetProperty("results", out var res) && res.ValueKind == JsonValueKind.Object)
-                foreach (var p in res.EnumerateObject()) fixResults[p.Name] = new FixResult(Bool(p.Value, "ok"), Str(p.Value, "msg"));
+                foreach (var p in res.EnumerateObject())
+                    fixResults[p.Name] = new FixResult(Bool(p.Value, "ok"), Str(p.Value, "msg"))
+                    {
+                        Reboot = Bool(p.Value, "reboot"), Skipped = Bool(p.Value, "skipped"),
+                        Url = SafeUrl(Str(p.Value, "url")), From = Str(p.Value, "from"), To = Str(p.Value, "to")
+                    };
         }
         catch (Exception ex) { txtLog.AppendText("Ergebnisse nicht lesbar: " + ex.Message + "\r\n"); }
     }
@@ -424,11 +443,13 @@ public partial class MainForm : Form
         _ => v.ToString()
     } : "";
     static int Int(JsonElement e, string p) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(p, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : 0;
-    static bool Bool(JsonElement e, string p) => e.TryGetProperty(p, out var v) && v.ValueKind == JsonValueKind.True;
+    static bool Bool(JsonElement e, string p) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(p, out var v) && (v.ValueKind == JsonValueKind.True || v.ValueKind == JsonValueKind.String && v.GetString() is "true" or "True" or "1");
+    /// Nur http(s)-Links öffnen (Suchlink aus fixresults.json).
+    static string SafeUrl(string u) => Uri.TryCreate(u?.Trim() ?? "", UriKind.Absolute, out var x) && (x.Scheme == Uri.UriSchemeHttps || x.Scheme == Uri.UriSchemeHttp) ? x.AbsoluteUri : "";
     static IEnumerable<JsonElement> Arr(JsonElement e, string p) => e.TryGetProperty(p, out var v) ? v.ValueKind == JsonValueKind.Array ? v.EnumerateArray().ToList() : v.ValueKind == JsonValueKind.Object ? new List<JsonElement> { v } : new List<JsonElement>() : new List<JsonElement>();
 
     // ---------------------------------------------------------------- Aufgaben
-    static readonly string[] KindOrder = { "auto", "plan", "ask", "manual", "report", "kept" };
+    static readonly string[] KindOrder = { "auto", "plan", "ask", "manual", "pending", "report", "kept" };
 
     void BuildTasks()
     {
@@ -438,9 +459,9 @@ public partial class MainForm : Form
         var byGroup = new Dictionary<string, TaskItem>();
         foreach (var f in findings)
         {
-            var kind = keep.Contains(f.Id) ? "kept" : f.Kind == "kept" ? "auto" : f.Kind;
+            var kind = keep.Contains(f.Id) ? "kept" : f.Pending ? "pending" : f.Kind == "kept" ? "auto" : f.Kind;
             if (kind is "info" or "plansum" or "") continue;
-            if (f.Group.Length > 0 && kind != "kept")
+            if (f.Group.Length > 0 && kind is not ("kept" or "pending"))
             {
                 var gk = "grp:" + f.Group;
                 if (!byGroup.TryGetValue(gk, out var gt))
@@ -470,7 +491,7 @@ public partial class MainForm : Form
             else { t.Checked = t.Checkable && t.Kind is "auto" or "plan"; foreach (var m in t.Members.Where(m => m.DefOff)) t.Off.Add(m.Id); if (t.Checked && !t.Active.Any()) t.Checked = false; }
         }
         // innerhalb jeder Kategorie: Aufgaben mit Platzgewinn nach Größe, danach der Rest nach Art
-        tasks = list.OrderByDescending(t => t.Kind is "report" or "kept" ? 0 : t.Bytes).ThenBy(t => Array.IndexOf(KindOrder, t.Kind)).ThenByDescending(t => t.Members.Count).ToList();
+        tasks = list.OrderByDescending(t => t.Kind is "report" or "kept" or "pending" ? 0 : t.Bytes).ThenBy(t => Array.IndexOf(KindOrder, t.Kind)).ThenByDescending(t => t.Members.Count).ToList();
         RefreshTaskStatus();
 
         // nach Kategorien gruppiert (Reihenfolge nach Wichtigkeit), je Kategorie »alle auswählen«
@@ -511,11 +532,15 @@ public partial class MainForm : Form
         {
             var res = t.FixIds.Where(fixResults.ContainsKey).Select(id => fixResults[id]).ToList();
             if (res.Count == 0) { t.Status = ""; t.StatusMsg = ""; continue; }
-            int bad = res.Count(r => !r.Ok);
-            t.Status = bad == 0 ? "✓ erledigt" : bad == res.Count ? "✕ Fehler" : $"✕ {bad} Fehler";
-            t.StatusColor = bad == 0 ? Theme.Lime : Theme.Red;
-            t.StatusMsg = string.Join("\n", res.Select(r => (r.Ok ? "✓  " : "✕  ") + r.Msg).Take(12));
-            if (bad == 0) t.Checked = false;
+            int bad = res.Count(r => !r.Ok && !r.Skipped), skip = res.Count(r => r.Skipped), boot = res.Count(r => r.Ok && r.Reboot);
+            t.Status = bad > 0 ? (bad == res.Count ? "✕ Fehler" : $"✕ {bad} Fehler")
+                : skip == res.Count ? "⏭ übersprungen"
+                : boot > 0 ? "⟳ wartet auf Neustart"
+                : skip > 0 ? $"✓ erledigt, {skip} übersprungen" : "✓ erledigt";
+            t.StatusColor = bad > 0 ? Theme.Red : skip == res.Count ? Theme.Mute : boot > 0 ? Theme.Violet : Theme.Lime;
+            t.StatusMsg = string.Join("\n", res.Select(r => (r.Skipped ? "⏭  " : !r.Ok ? "✕  " : r.Reboot ? "⟳  " : "✓  ") + r.Msg
+                + (r.From.Length > 0 && r.To.Length > 0 && !r.Msg.Contains(r.To) ? $"  (von {r.From} nach {r.To})" : "")).Take(12));
+            if (bad == 0 && skip == 0) t.Checked = false;
         }
         taskList.Invalidate();
     }
@@ -583,5 +608,62 @@ public partial class MainForm : Form
             LoadUndo();
             toast.Show($"{ok} von {ids.Length} zurückgesetzt", ok == ids.Length ? Theme.Lime : Theme.Amber);
         });
+    }
+
+    // ---------------------------------------------------------------- Bericht nach dem Umsetzen
+    /// Zahl der Programm-Updates (für die Dauer von »alle aktualisieren«).
+    int UpdateCount() => findings.FirstOrDefault(f => f.Id == "updates") is { } u && int.TryParse(new string(u.Title.TakeWhile(char.IsDigit).ToArray()), out var n) && n > 0 ? n : 5;
+
+    /// Ausgang je Schritt: Zustand aus dem Protokoll (@E), Text/Link/Von-Nach aus fixresults.json.
+    List<FixOutcome> Outcomes(List<string> ids)
+    {
+        var res = new List<FixOutcome>();
+        for (int i = 0; i < ids.Count; i++)
+        {
+            var s = i < scanView.Steps.Count ? scanView.Steps[i] : null;
+            fixResults.TryGetValue(ids[i], out var r);
+            string st = s?.State switch { 2 => "ok", 3 => "err", 4 => "timeout", 5 => "skip", 6 => "reboot", _ => "open" } ?? "open";
+            if (r != null)
+            {
+                if (r.Skipped) st = "skip";
+                else if (!r.Ok && st is "ok" or "open" or "reboot") st = "err";
+                else if (r.Ok && st is "ok" or "open") st = r.Reboot ? "reboot" : "ok";
+            }
+            res.Add(new FixOutcome
+            {
+                Id = ids[i], Title = s == null ? ids[i] : s.Name == "Ausführen" ? s.Group : $"{s.Group} › {s.Name}", State = st,
+                Msg = r?.Msg is { Length: > 0 } m ? m : s?.Reason ?? "", Url = r?.Url ?? "", From = r?.From ?? "", To = r?.To ?? "", Ms = s?.ElapsedMs ?? 0
+            });
+        }
+        return res;
+    }
+
+    /// Bericht als Textdatei in WorkDir\reports (Pfad oder "" bei Fehler).
+    string WriteFixReport(List<FixOutcome> outs, bool complete)
+    {
+        try
+        {
+            var dir = Path.Combine(WorkDir, "reports"); Directory.CreateDirectory(dir);
+            var file = Path.Combine(dir, $"umsetzen-{DateTime.Now:yyyy-MM-dd-HHmmss}.txt");
+            File.WriteAllText(file, ReportDialog.Text(outs, complete), new UTF8Encoding(true));
+            return file;
+        }
+        catch (Exception ex) { txtLog.AppendText("Bericht nicht gespeichert: " + ex.Message + "\r\n"); return ""; }
+    }
+
+    // ---------------------------------------------------------------- Youmu unten links: Zwischenstand alle ~10 s
+    DateTime progAt = DateTime.MinValue, progRun;
+    int progN;
+
+    void YoumuProgress()
+    {
+        if (!busy || scanView.Steps.Count == 0) return;
+        if (scanView.Start != progRun) { progRun = scanView.Start; progAt = DateTime.Now; progN = 0; return; } // Startsatz erst stehen lassen
+        if ((DateTime.Now - progAt).TotalSeconds < 10) return;
+        progAt = DateTime.Now;
+        var (line, slow) = scanView.ProgressLine();
+        // meist der Stand, jede dritte Meldung etwas Plauderei (Restzeit, Tipps)
+        if (line.Length == 0 || progN++ % 3 == 2) { var (t, m) = YoumuChatter(chatN++); youmu.Say(t, m); }
+        else youmu.Say(line, slow ? Mascot.Mood.Worried : Mascot.Mood.Busy);
     }
 }

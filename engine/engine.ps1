@@ -10,6 +10,7 @@ $global:Sync = [hashtable]::Synchronized(@{
         Findings = [System.Collections.ArrayList]::new()
         Log = [System.Collections.ArrayList]::new()
         Data = @{}; System = @{}; FixResults = @{}; Report = $null; Root = $Dir; Emit = $true; Freed = [int64]0; EngineDir = $PSScriptRoot
+        CurStep = -1; FixExtra = @{}; FixMsg = $null
     })
 
 foreach ($f in 'common.ps1', 'checks.ps1', 'layout.ps1', 'settings.ps1', 'debloat.ps1', 'hwdeep.ps1', 'fixes.ps1', 'plain.ps1') { . (Join-Path $PSScriptRoot $f) }
@@ -24,6 +25,7 @@ if ($Mode -eq 'scan') {
         Programs      = @($Sync.Data.Programs | ForEach-Object { [ordered]@{ PSChildName = [string]$_.PSChildName; DisplayName = [string]$_.DisplayName; UninstallString = [string]$_.UninstallString; QuietUninstallString = [string]$_.QuietUninstallString } })
         Dupes         = @($Sync.Data.Dupes | ForEach-Object { [ordered]@{ Keep = [string]$_.Keep; Remove = @($_.Remove | ForEach-Object { [string]$_ }) } })
         OldInstallers = @($Sync.Data.OldInstallers | ForEach-Object { [string]$_ })
+        RemoveSuggest = @($Sync.Data.RemoveSuggest | Where-Object { $_ } | ForEach-Object { [ordered]@{ Key = [string]$_.Key; Name = [string]$_.Name } })
     }
     foreach ($k in @($Sync.Data.Keys | Where-Object { $_ -like 'old-*' })) { $lean[$k] = @{ Old = [string]$Sync.Data[$k].Old; New = [string]$Sync.Data[$k].New } }
     [IO.File]::WriteAllText((Join-Path $Dir 'data.json'), (ConvertTo-Json -InputObject $lean -Depth 5 -Compress), $utf8)
@@ -49,9 +51,22 @@ $ids = @($want | Where-Object { $allowed.ContainsKey($_) } | Select-Object -Uniq
 $Sync.Data = @{}
 try {
     $d = [IO.File]::ReadAllText((Join-Path $Dir 'data.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
-    foreach ($k in 'Programs', 'Dupes', 'OldInstallers') { $Sync.Data[$k] = @($d.$k | ForEach-Object { $_ }) }
+    foreach ($k in 'Programs', 'Dupes', 'OldInstallers', 'RemoveSuggest') { $Sync.Data[$k] = @($d.$k | Where-Object { $_ } | ForEach-Object { $_ }) }
     foreach ($pr in @($d.PSObject.Properties | Where-Object { $_.Name -like 'old-*' })) { $Sync.Data[$pr.Name] = @{ Old = $pr.Value.Old; New = $pr.Value.New } }
 } catch {}
+# Vom Scan angebotene winget-Updates (Name/Version für Meldungen und Suchlinks; winget-all aktualisiert nur diese)
+$wi = @{}
+foreach ($f in $report.findings) {
+    foreach ($x in @($f.fixes)) {
+        if ("$($x.id)" -notlike 'winget:*') { continue }
+        $wid = "$($x.id)".Substring(7)
+        $nm = $wid; $v = ''; $av = ''
+        if ("$($f.title)" -match '^Update: (.+?) (\S+) → (\S+)$') { $nm = $matches[1]; $v = $matches[2]; $av = $matches[3] }
+        elseif ("$($x.label)" -match '\((\S+) → (\S+)\)') { $v = $matches[1]; $av = $matches[2] }
+        if (-not $wi.ContainsKey($wid) -or $wi[$wid].Name -eq $wid) { $wi[$wid] = @{ Name = $nm; Version = $v; Available = $av } }
+    }
+}
+$Sync.Data.WingetInfo = $wi; $Sync.Data.WingetCount = $wi.Count
 if ($ids.Count) { Invoke-Fixes $ids } else { Write-PcLog 'Keine gültigen Aktionen ausgewählt.' }
 [IO.File]::WriteAllText((Join-Path $Dir 'fixresults.json'), (@{ results = $Sync.FixResults; time = (Get-Date).ToString('s') } | ConvertTo-Json -Depth 5), $utf8)
 Send-EngineLine '@D|fix'

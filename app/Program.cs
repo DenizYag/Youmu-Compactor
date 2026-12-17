@@ -43,6 +43,9 @@ static class Program
 
         ApplicationConfiguration.Initialize();
         Application.SetColorMode(SystemColorMode.Dark);
-        Application.Run(new MainForm());
+        var form = new MainForm();
+        // Fenster-/Taskleisten-Icon direkt aus der eingebetteten .ico (alle Größen) statt nur 32 px aus der exe
+        try { using var s = typeof(Program).Assembly.GetManifestResourceStream("app.ico"); if (s != null) form.Icon = new Icon(s); } catch { }
+        Application.Run(form);
     }
 }

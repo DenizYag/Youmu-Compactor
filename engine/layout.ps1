@@ -274,15 +274,66 @@ function Test-DriveLayout {
     Test-StoragePlan
 }
 
+# ---------------------------------------------------------------- Wichtige Programme (nie zum Deinstallieren vorschlagen)
+# Allgemeine Muster (keine Modellnamen): Laufzeitumgebungen, Entwicklerwerkzeuge, Treiber- und Hersteller-Software,
+# Apple-Gerätedienste, Sicherheits-, Office-, Sicherungs-/Cloud-Software, Anti-Cheat. Dazu Merkmale: Herausgeber,
+# Installationsort im Windows-Ordner, mitgebrachte Gerätetreiber (.sys/.inf), Spiele-Launcher mit installierten Spielen.
+# (SystemComponent- und Unterpakete mit ParentKeyName filtert schon Get-InstalledPrograms aus.)
+$script:ProtectRules = @(
+    @('Laufzeitumgebung', '(?i)\.NET|Visual C\+\+|Redistributable|Runtime|Laufzeit|\bJava\b|\bJDK\b|\bJRE\b|Temurin|OpenJDK|Corretto|\bZulu\b|Liberica|Python|Node\.js|DirectX|PhysX|Vulkan|OpenAL|\bXNA\b|WebView|Microsoft Edge'),
+    @('Entwicklerwerkzeug', '(?i)^Git\b|Git for Windows|GitHub|PowerShell|Subsystem for Linux|\bWSL\b|Visual Studio|Build Tools|\bSDK\b|Windows Kits|Driver Kit|Android Studio|Docker|CMake|LLVM|MinGW|MSYS2|\bRust\b|Go Programming'),
+    @('Treiber- oder Hersteller-Software', '(?i)Driver|Treiber|Chipset|Chipsatz|NVIDIA|GeForce|\bAMD\b|Radeon|Adrenalin|Ryzen|\bIntel\b|Realtek|Nahimic|Dolby|\bDTS\b|Waves|Sound Blaster|Creative|Logitech|G HUB|Razer|Corsair|iCUE|SteelSeries|HyperX|\bASUS\b|Armoury|AI Suite|MSI Center|Dragon Center|Gigabyte|ASRock|Elgato|Wacom|Synaptics|\bELAN\b|Thunderbolt|Bluetooth|Killer|Qualcomm|MediaTek|Broadcom|Marvell|Aquantia|Magician|Crucial|Kingston|Dashboard|HP Smart|Canon|Epson|Brother|Xerox|Lexmark|Printer|Drucker|Scanner'),
+    @('Apple-Gerätedienst', '(?i)Apple Mobile Device|Apple Application Support|Apple Software Update|Apple Devices|Bonjour|iCloud|iTunes'),
+    @('Sicherheitssoftware', '(?i)Defender|Antivirus|Anti-?Virus|Internet Security|Total Security|Kaspersky|\bESET\b|Bitdefender|Malwarebytes|Sophos|Trend Micro|F-Secure|G DATA|Emsisoft|Webroot|\bVPN\b|Firewall|KeePass|Bitwarden|1Password|VeraCrypt|Authenticator'),
+    @('Office- oder Windows-Komponente', '(?i)Microsoft Office|Microsoft 365|Office 1\d|Click-to-Run|OneDrive|Teams Machine|Windows|Microsoft Update|Update Health|Language|Sprach|Proofing|Tools for'),
+    @('Sicherungs- oder Cloud-Programm', '(?i)Backup|Sicherung|Dropbox|Google Drive|Drive for desktop|Nextcloud|ownCloud|Synology|pCloud|MEGAsync|Acronis|Macrium|Veeam|AOMEI|Seafile|Box Drive|Tresorit'),
+    @('Anti-Cheat', '(?i)Anti-?Cheat|Vanguard|BattlEye|PunkBuster|nProtect|Launcher Prerequisites')
+)
+$script:ProtectPublisher = '(?i)^(Microsoft|NVIDIA|Advanced Micro Devices|AMD\b|Intel|Realtek|Apple|Qualcomm|MediaTek|Broadcom|Marvell|Logitech|Razer|Corsair|SteelSeries|ASUS|ASUSTeK|Micro-Star|MSI\b|GIGABYTE|ASRock|Dolby|Synaptics|ELAN|Elgato|Wacom|Python Software Foundation|Oracle|Eclipse|Adoptium|Azul|The Git Development Community|GitHub|Docker)'
+# Spiele-Launcher: Name des Launchers → woran man seine Spiele erkennt (Launcher, Pfad, Herausgeber des Spiels)
+$script:LauncherRules = @(
+    @('(?i)^Steam$', 'Steam'), @('(?i)Epic Games Launcher', 'Epic'), @('(?i)^EA( app)?$|^Origin$', 'Electronic Arts|\\EA Games\\'),
+    @('(?i)Ubisoft Connect|Uplay', 'Ubisoft'), @('(?i)Battle\.net', 'Blizzard|Battle\.net'), @('(?i)Riot Client', 'Riot Games'),
+    @('(?i)Rockstar Games Launcher', 'Rockstar'), @('(?i)GOG GALAXY', '\bGOG\b'), @('(?i)Amazon Games', 'Amazon Games'), @('(?i)^Xbox$', 'Xbox')
+)
+
+# Grund, warum ein Programm nie zum Deinstallieren vorgeschlagen wird ('' = nicht geschützt). $Deep: auch den Ordner nach Treibern durchsuchen.
+function Get-ProtectReason($P, [switch]$Deep) {
+    $n = "$($P.DisplayName)"; $pub = "$($P.Publisher)".Trim()
+    foreach ($r in $script:LauncherRules) {
+        if ($n -notmatch $r[0]) { continue }
+        if ($null -eq $Sync.Data.GameMarks) {
+            $Sync.Data.GameMarks = @($Sync.Data.Games | ForEach-Object {
+                    $k = "$($_.ProgKey)"; $gp = if ($k) { ($Sync.Data.Programs | Where-Object { $_.PSChildName -eq $k } | Select-Object -First 1).Publisher } else { '' }
+                    "$($_.Launcher) $($_.Path) $gp"
+                })
+        }
+        if (@($Sync.Data.GameMarks | Where-Object { $_ -match $r[1] }).Count) { return 'Spiele-Launcher mit installierten Spielen' }
+        return ''   # Launcher ohne Spiele darf vorgeschlagen werden
+    }
+    foreach ($r in $script:ProtectRules) { if ($n -match $r[1]) { return $r[0] } }
+    if ($pub -match $script:ProtectPublisher) { return "Hersteller-Software ($(($pub -split '[,\s]')[0]))" }
+    $loc = "$($P.InstallLocation)".Trim().Trim('"').TrimEnd('\')
+    if ($loc -and $loc -match '(?i)^[A-Z]:\\Windows(\\|$)') { return 'Teil von Windows' }
+    if ($Deep -and $loc -and (Test-Path -LiteralPath $loc -PathType Container -ErrorAction SilentlyContinue)) {
+        # (-Include greift mit -LiteralPath nicht – daher nach Endung filtern) Treiber = .sys oder .inf mit Signatur-Katalog .cat
+        $ext = @(Get-ChildItem -LiteralPath $loc -Recurse -Depth 2 -File -ErrorAction SilentlyContinue | Select-Object -First 3000 | ForEach-Object { $_.Extension.ToLowerInvariant() } | Where-Object { $_ -in '.sys', '.inf', '.cat' } | Select-Object -Unique)
+        if ($ext -contains '.sys' -or ($ext -contains '.inf' -and $ext -contains '.cat')) { return 'bringt einen Gerätetreiber mit' }
+    }
+    ''
+}
+
 # ---------------------------------------------------------------- Ungenutzte Programme
 function Test-ProgramUsage {
     Get-LastRunMap
     $since = $Sync.Data.LastRunSince
-    $skip = '(?i)Visual C\+\+|Redistributable|Runtime|\.NET|SDK|Driver|Treiber|NVIDIA|AMD Software|Radeon|Intel|Realtek|Windows|Microsoft Update|WebView|Microsoft Edge|Office|Microsoft 365|Java|Python|Git$|Node\.js|PowerShell|Visual Studio|Steam$|Epic Games Launcher|DirectX|PhysX|Vulkan|OpenAL|Chipset|Bonjour|Anti-?Cheat|Vanguard|Kit|Tools for|Language|Sprach|Teams Machine|Update Health|Launcher Prerequisites|Click-to-Run'
     $gamePaths = @($Sync.Data.Games | ForEach-Object { $_.Path.ToLower().TrimEnd('\') })
     $unused = New-Object System.Collections.Generic.List[object]
+    $prot = New-Object System.Collections.Generic.List[string]
     foreach ($p in @($Sync.Data.Programs)) {
-        if (-not $p.InstallLocation -or $p.DisplayName -match $skip) { continue }
+        if (-not $p.InstallLocation) { continue }
+        $why = Get-ProtectReason $p
+        if ($why) { $prot.Add("$($p.DisplayName) ($why)"); continue }
         $loc = $p.InstallLocation.Trim('"').TrimEnd('\')
         if (-not (Test-Path -LiteralPath $loc) -or $loc.Length -lt 6) { continue }
         if ($gamePaths -contains $loc.ToLower()) { continue }
@@ -300,19 +351,24 @@ function Test-ProgramUsage {
         $days = if ($r.Last) { [int]((Get-Date) - $r.Last).TotalDays } else { $null }
         if ($days -ne $null -and $days -lt 180) { continue }
         if ($days -eq $null -and -not $since) { continue }
+        $why = Get-ProtectReason $p -Deep   # erst jetzt (teurer): bringt das Programm einen Gerätetreiber mit?
+        if ($why) { $prot.Add("$($p.DisplayName) ($why)"); continue }
         $sz = if ($p.EstimatedSize) { [int64]$p.EstimatedSize * 1KB } else { (Get-DirStats $loc).Bytes }
         $unused.Add([pscustomobject]@{ P = $p; Days = $days; Bytes = $sz; Inst = $inst })
     }
+    # Für Test-ProgramUpdates: wer zum Deinstallieren vorgeschlagen wird, steht nicht zusätzlich in der Update-Liste
+    $Sync.Data.RemoveSuggest = @($unused | ForEach-Object { [pscustomobject]@{ Key = "$($_.P.PSChildName)"; Name = "$($_.P.DisplayName)"; Fid = "unused-$($_.P.PSChildName)" } })
+    $protTxt = if ($prot.Count) { "`n`nBewusst nicht vorgeschlagen ($($prot.Count) wichtige Programme – Laufzeitumgebungen, Treiber, Hersteller-Tools, Sicherheit, Launcher mit Spielen …):`n" + (($prot | Sort-Object -Unique | Select-Object -First 25) -join "`n") } else { '' }
     if (-not $unused.Count) {
-        if ($since) { Add-Finding software unused 'Keine lange ungenutzten Programme gefunden' 'ok' } else { Add-Finding software unused 'Programmnutzung nur eingeschränkt prüfbar' 'info' '' 'Mit Adminrechten wertet das Tool die Windows-Startprotokolle (Prefetch) aus.' }
+        if ($since) { Add-Finding software unused 'Keine lange ungenutzten Programme gefunden' 'ok' $protTxt.Trim() } else { Add-Finding software unused 'Programmnutzung nur eingeschränkt prüfbar' 'info' '' 'Mit Adminrechten wertet das Tool die Windows-Startprotokolle (Prefetch) aus.' }
         return
     }
     $sinceTxt = if ($since) { 'seit {0:dd.MM.yyyy}' -f $since } else { 'im erfassten Zeitraum' }
     $sum = ($unused | Measure-Object Bytes -Sum).Sum
-    Add-Finding software unused ("{0} Programme seit über 6 Monaten nicht benutzt ({1})" -f $unused.Count, (Format-Bytes $sum)) $(if ($unused.Count -gt 10) { 'medium' } else { 'low' }) (($unused | Sort-Object Bytes -Descending | ForEach-Object {
+    Add-Finding software unused ("{0} Programme seit über 6 Monaten nicht benutzt ({1})" -f $unused.Count, (Format-Bytes $sum)) $(if ($unused.Count -gt 10) { 'medium' } else { 'low' }) ((($unused | Sort-Object Bytes -Descending | ForEach-Object {
                 $u = if ($_.Days -ne $null) { "zuletzt vor $($_.Days) Tagen" } else { "nie gestartet $sinceTxt" }
                 '{0,9}  {1}  ({2})' -f (Format-Bytes $_.Bytes), $_.P.DisplayName, $u
-            }) -join "`n") 'Ermittelt aus den Windows-Startprotokollen. Was du nicht mehr brauchst, deinstallieren – jedes Programm bringt Updater, Dienste und Sicherheitslücken mit.' $null $sum
+            }) -join "`n") + $protTxt) 'Ermittelt aus den Windows-Startprotokollen. Was du nicht mehr brauchst, deinstallieren – jedes Programm bringt Updater, Dienste und Sicherheitslücken mit. Wichtige Programme (Laufzeitumgebungen, Treiber, Hersteller-Tools) schlägt das Tool nie vor.' $null $sum
     foreach ($u in ($unused | Sort-Object Bytes -Descending)) {
         $txt = if ($u.Days -ne $null) { "zuletzt vor $($u.Days) Tagen benutzt" } else { "nie gestartet $sinceTxt" }
         $fx = @(); if ($u.P.UninstallString) { $fx = @(New-Fix "uninstall:$($u.P.PSChildName)" 'Deinstallieren' -Confirm -Note 'Läuft still im Hintergrund, wenn das Programm es erlaubt – sonst öffnet sich sein Deinstallationsfenster.') }
@@ -356,9 +412,30 @@ function Test-ProgramUpdates {
     $u = Get-WingetUpgrades
     if ($null -eq $u) { Add-Finding software updates 'Programm-Updates nicht prüfbar (winget fehlt)' 'info' '' '»App-Installer« aus dem Microsoft Store installieren, dann kann das Tool Programme aktualisieren.'; return }
     $u = @($u | Where-Object { $_.Id })
-    if (-not $u.Count) { Add-Finding software updates 'Alle Programme sind aktuell (laut winget)' 'ok'; return }
+    # Widerspruchsfrei: Was zum Deinstallieren vorgeschlagen wird (ungenutzt oder fragwürdig), fliegt aus der Update-Liste –
+    # außer du hast den Vorschlag auf »Behalten« gesetzt. Aktualisieren lohnt nur, was bleibt.
+    $keep = @(Get-KeepList)
+    $rm = @(@($Sync.Data.RemoveSuggest) + @($Sync.Findings | Where-Object { "$($_.id)" -like 'bloat-*' } | ForEach-Object {
+                $k = "$($_.id)".Substring(6); [pscustomobject]@{ Key = $k; Name = "$(($Sync.Data.Programs | Where-Object { $_.PSChildName -eq $k } | Select-Object -First 1).DisplayName)"; Fid = "$($_.id)" } }) |
+        Where-Object { $_ -and $keep -notcontains $_.Fid })
+    $norm = { param($s) ("$s" -replace '…$', '' -replace '\(.*?\)', ' ' -replace '(?i)\b(x64|x86|64-?bit|32-?bit)\b', ' ' -replace '\bv?\d+(\.\d+)+\S*', ' ' -replace '[^\p{L}\p{N}]+', ' ').Trim().ToLowerInvariant() }
+    $rmNames = @($rm | ForEach-Object { & $norm $_.Name } | Where-Object { $_.Length -ge 4 })
+    $rmKeys = @($rm | ForEach-Object { $_.Key.ToLowerInvariant() })
+    $isRm = {
+        param($x)
+        $id = "$($x.Id)".ToLowerInvariant()
+        if ($rmKeys -contains $id -or @($rmKeys | Where-Object { $id.EndsWith('\' + $_) }).Count) { return $true }
+        $a = & $norm $x.Name
+        if ($a.Length -lt 4) { return $false }
+        @($rmNames | Where-Object { $_ -eq $a -or ($a.Length -ge 6 -and $_.StartsWith($a)) -or ($_.Length -ge 6 -and $a.StartsWith($_)) }).Count -gt 0
+    }
+    $dropped = @($u | Where-Object { & $isRm $_ })
+    if ($dropped.Count) { $u = @($u | Where-Object { $dropped -notcontains $_ }) }
+    $dropTxt = if ($dropped.Count) { "`n`nNicht aufgeführt, weil zum Deinstallieren vorgeschlagen (auf »Behalten« setzen, dann erscheint das Update wieder):`n" + (($dropped | ForEach-Object { $_.Name }) -join "`n") } else { '' }
+    $how = 'So läuft ein Update: winget ersetzt die alte Version in der Regel an Ort und Stelle. Einstellungen und gespeicherte Daten (AppData, Profile, Spielstände) bleiben erhalten. Ausnahme: Manche Programme (z. B. Java/JDK, Python) installieren die neue Version daneben – die alte bleibt dann stehen und lässt sich später deinstallieren. Programme vorher schließen.'
+    if (-not $u.Count) { Add-Finding software updates 'Alle Programme sind aktuell (laut winget)' 'ok' $dropTxt.Trim(); return }
     $sev = if ($u.Count -gt 8) { 'medium' } else { 'low' }
-    Add-Finding software updates "$($u.Count) Programme haben Updates" $sev (($u | ForEach-Object { '{0}  {1} → {2}' -f $_.Name, $_.Version, $_.Available }) -join "`n") 'Aktuelle Programme schließen Sicherheitslücken und Fehler. Einzeln unten oder alle auf einmal aktualisieren.' @(New-Fix 'winget-all' 'Alle Programme aktualisieren' -Risk medium -Confirm -Note 'Kann länger dauern. Offene Programme vorher schließen – manche Installer starten Programme neu.')
+    Add-Finding software updates "$($u.Count) Programme haben Updates" $sev ((($u | ForEach-Object { '{0}  {1} → {2}' -f $_.Name, $_.Version, $_.Available }) -join "`n") + $dropTxt) ("Aktuelle Programme schließen Sicherheitslücken und Fehler. Einzeln unten oder alle auf einmal aktualisieren.`n" + $how) @(New-Fix 'winget-all' 'Alle Programme aktualisieren' -Risk medium -Confirm -Note 'Kann länger dauern. Offene Programme vorher schließen – manche Installer starten Programme neu.')
     # Grafiktreiber: kennt winget ein passendes Treiberpaket des GPU-Herstellers, wird es die empfohlene Aktion bei »drv-gpu«
     $gpuF = $Sync.Findings | Where-Object { $_.id -eq 'drv-gpu' } | Select-Object -First 1
     $rx = @{ NVIDIA = '^Nvidia\.'; AMD = '^AMD\.'; Intel = '^Intel\.' }["$($Sync.Data.GpuVendor)"]
@@ -371,7 +448,10 @@ function Test-ProgramUpdates {
         }
     }
     foreach ($x in $u) {
-        Add-Finding software "upd-$($x.Id)" ("Update: {0} {1} → {2}" -f $x.Name, $x.Version, $x.Available) 'info' "winget-ID: $($x.Id)" '' @(New-Fix "winget:$($x.Id)" 'Dieses Programm aktualisieren' -Note 'Programm vorher schließen.')
+        # Paralleles Installieren: Laufzeitumgebungen mit Version im Namen bleiben oft in der alten Version stehen
+        $side = "$($x.Id) $($x.Name)" -match '(?i)JDK|JRE|Temurin|OpenJDK|Corretto|Zulu|Liberica|Python\.Python|DotNet|\.NET|VCRedist|Visual C\+\+'
+        $r = if ($side) { 'Wird meist neben der alten Version installiert – die alte bleibt stehen und kann danach weg, wenn nichts mehr sie braucht. Deine Daten bleiben erhalten.' } else { 'Ersetzt die alte Version an Ort und Stelle. Einstellungen und gespeicherte Daten bleiben erhalten.' }
+        Add-Finding software "upd-$($x.Id)" ("Update: {0} {1} → {2}" -f $x.Name, $x.Version, $x.Available) 'info' "winget-ID: $($x.Id)" $r @(New-Fix "winget:$($x.Id)" 'Dieses Programm aktualisieren' -Note 'Programm vorher schließen.')
     }
 }
 
@@ -390,6 +470,19 @@ $script:OldGameDays = 90
 function Get-ShortHash([string]$S) {
     $h = [Security.Cryptography.SHA256]::Create()
     try { -join ($h.ComputeHash([Text.Encoding]::UTF8.GetBytes($S.ToLower()))[0..5] | ForEach-Object { $_.ToString('x2') }) } finally { $h.Dispose() }
+}
+
+# Pfad zum Anzeigen: »Desktop\…«, »Downloads\…« bzw. »Benutzerordner\…« statt C:\Users\<Name>\…
+function Get-FriendlyPath([string]$Path) {
+    $best = ''; $bn = ''
+    foreach ($kf in @(Get-KnownFolders)) {
+        $k = $kf.Path.TrimEnd('\')
+        if (($Path -eq $k -or $Path.StartsWith($k + '\', [StringComparison]::OrdinalIgnoreCase)) -and $k.Length -gt $best.Length) { $best = $k; $bn = $kf.Name }
+    }
+    if ($best) { return $bn + $Path.Substring($best.Length) }
+    $up = "$env:USERPROFILE".TrimEnd('\')
+    if ($up -and $Path.StartsWith($up + '\', [StringComparison]::OrdinalIgnoreCase)) { return 'Benutzerordner' + $Path.Substring($up.Length) }
+    $Path
 }
 
 function New-MoveGameFix($Gm, [string]$To) {
@@ -477,6 +570,8 @@ function Test-StoragePlan {
             $ext = [IO.Path]::GetExtension($p).ToLower(); $k = $extKind[$ext]
             if (-not $k) { continue }
             if ($k -eq 'Installer' -and $b.Date -gt (Get-Date).AddDays(-30)) { continue }
+            # Auf dem Desktop liegt, woran man gerade arbeitet: in den letzten 30 Tagen Geändertes bleibt dort
+            if ($kfp.Desktop -and $p.StartsWith($kfp.Desktop + '\', [StringComparison]::OrdinalIgnoreCase) -and $b.Date -gt (Get-Date).AddDays(-30)) { continue }
             # Alte Installer/Archive direkt in Downloads bietet »Downloads aufräumen« zum Löschen an – nicht doppelt
             if ($kfp.Downloads -and $p.StartsWith($kfp.Downloads + '\', [StringComparison]::OrdinalIgnoreCase) -and $p.Substring($kfp.Downloads.Length + 1) -notmatch '\\' -and $ext -in '.exe', '.msi', '.iso', '.zip', '.rar', '.7z' -and $b.Date -lt (Get-Date).AddDays(-30)) { continue }
             $cand.Add([pscustomobject]@{ Path = $p; Bytes = [int64]$b.Bytes; Kind = $k; Dir = $false })
@@ -484,6 +579,7 @@ function Test-StoragePlan {
         if ($kfp.Desktop -and $kfp.Desktop.Substring(0, 1).ToUpper() -eq $sys) {
             foreach ($d in @(Get-ChildItem -LiteralPath $kfp.Desktop -Directory -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })) {
                 if ($gameRoots -contains ($d.FullName.ToLower() + '\')) { continue }
+                if ($d.LastWriteTime -gt (Get-Date).AddDays(-30)) { continue }   # gerade in Benutzung
                 $s = Get-DirStats $d.FullName
                 if ($s.Bytes -ge 2GB) { $cand.Add([pscustomobject]@{ Path = $d.FullName; Bytes = [int64]$s.Bytes; Kind = 'Ordner'; Dir = $true }) }
             }
@@ -500,11 +596,16 @@ function Test-StoragePlan {
             $origin = 'Sonstiges'; foreach ($k in $kfp.Keys) { if ($cp.StartsWith($kfp[$k] + '\', [StringComparison]::OrdinalIgnoreCase)) { $origin = $k } }
             $destDir = "$($to):\Ausgelagert\$origin"
             $id = 'big-' + (Get-ShortHash $cp); $ids.Add($id)
-            $was = 'Das Tool kopiert {0}, prüft die Kopie und löscht erst dann das Original.{1} Über »Rückgängig« zurückholbar.' -f $(if ($c.Dir) { 'den Ordner' } else { 'die Datei' }), $(if ($origin -eq 'Desktop') { ' Auf dem Desktop bleibt eine Verknüpfung, du findest es also wie gewohnt.' } else { '' })
+            # Verknüpfung nur, wenn die Quelle auf dem Desktop liegt (dort sucht man das Element sichtbar) – sonst keine
+            $leaf = Split-Path $cp -Leaf
+            $onDesk = $origin -eq 'Desktop' -and (Split-Path $cp -Parent).TrimEnd('\') -ieq $kfp.Desktop   # wie Move-DataItem: nur direkt auf dem Desktop
+            $lnkTxt = if ($onDesk) { "Ja – »$leaf« bleibt als Verknüpfung auf dem Desktop, damit du es dort weiter findest." } else { "Nein – nicht nötig, außerhalb des Desktops sucht man es nicht per Blick. Du findest es unter $destDir." }
+            $was = 'Das Tool kopiert {0}, prüft die Kopie und löscht erst dann das Original. Verknüpfung: {1} Über »Rückgängig« zurückholbar.' -f $(if ($c.Dir) { 'den Ordner' } else { 'die Datei' }), $lnkTxt
             $wo = if ($st[$to].Rank -eq 1) { '{0} ({1}) – für Dinge, die man selten öffnet, reicht eine Festplatte.' -f $destDir, $kn[1] } else { '{0} ({1}).' -f $destDir, $kn[$st[$to].Rank] }
             $w = '{0} belegt Platz auf dem vollen Windows-Laufwerk {1}:.' -f $what[$c.Kind], $sys
-            Add-Finding storage $id ('»{0}« ({1}) → {2}:' -f (Split-Path $cp -Leaf), (Format-Bytes $c.Bytes), $to) 'low' $cp (& $why3 $w $wo $was) @(
-                (New-Fix "move-item:$cp|$destDir" "Nach $destDir verschieben" -Risk medium -Note 'Kopiert, prüft die Kopie und löscht erst dann das Original.'),
+            $vonNach = "Von: {0}`nNach: {1}\{2}`nVerknüpfung: {3}" -f (Get-FriendlyPath $cp), $destDir, $leaf, $(if ($onDesk) { 'ja, auf dem Desktop' } else { 'keine' })
+            Add-Finding storage $id ('»{0}« ({1}) → {2}:' -f $leaf, (Format-Bytes $c.Bytes), $to) 'low' $vonNach (& $why3 $w $wo $was) @(
+                (New-Fix "move-item:$cp|$destDir" "Nach $destDir verschieben" -Risk medium -Note ('Von {0} nach {1}. {2}' -f (Get-FriendlyPath (Split-Path $cp)), $destDir, $(if ($onDesk) { 'Auf dem Desktop bleibt eine Verknüpfung.' } else { 'Keine Verknüpfung.' }))),
                 (New-Fix "open:$(Split-Path $cp)" 'Ordner öffnen')) $c.Bytes -Icon $cp
             $n++
         }

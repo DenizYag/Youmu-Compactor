@@ -5,7 +5,8 @@ using System.Reflection;
 namespace YoumuCompactor;
 
 /// Zugriff auf die Bilder des Nutzers: assets/youmu.png (bzw. %LOCALAPPDATA%\YoumuCompactor\mascot.png),
-/// assets/youmu2.png (zweite Pose) und optional eigene Figuren aus %LOCALAPPDATA%\YoumuCompactor\figuren\*.png.
+/// assets/youmu2.png (zweite Pose), assets/youmu-wow/-hehe/-yes.png (staunend, verschmitzt, fröhlich; Schrift
+/// vorab entfernt) und optional eigene Figuren aus %LOCALAPPDATA%\YoumuCompactor\figuren\*.png.
 /// Die Figuren werden nur skaliert, gespiegelt, beschnitten oder eingefärbt – nie nachgezeichnet.
 /// Ohne Bilder liefern alle Methoden nichts bzw. zeichnen nichts, die App funktioniert weiter.
 static class YoumuArt
@@ -27,6 +28,13 @@ static class YoumuArt
     // dieselben Ausschnitte für das zweite Chibi-Bild (youmu2.png, quadratisch)
     static RectangleF Head2Rel => new(0.2f, 0.0f, 0.6f, 0.6f);
     static RectangleF Face2Rel => new(0.27f, 0.17f, 0.46f, 0.46f);
+    // weitere Posen (200×200, Schrift oben rechts bereits entfernt): Kopf- und Gesichts-Ausschnitt in Pixeln des Originals
+    static (string Name, Rectangle Head, Rectangle Face)[] Extra => new[]
+    {
+        ("wow",  new Rectangle(38, 4, 120, 120), new Rectangle(67, 57, 62, 62)),
+        ("hehe", new Rectangle(35, 5, 120, 120), new Rectangle(55, 52, 68, 68)),
+        ("yes",  new Rectangle(35, 6, 120, 120), new Rectangle(63, 56, 64, 64)),
+    };
 
     static List<Pose> LoadPoses()
     {
@@ -44,6 +52,18 @@ static class YoumuArt
             if (two != null) { two = Clean(two); list.Add(new Pose { Img = two, Name = "youmu2", Body = Bounds(two), Head = Rel(two, Head2Rel), Face = Rel(two, Face2Rel) }); }
         }
         catch { }
+        foreach (var (name, head, face) in Extra)
+            try
+            {
+                var img = Resource($"assets\\youmu-{name}.png");
+                if (img == null) continue;
+                img = Clean(img);
+                // Ausschnitte relativ zum 200-px-Original (falls das Bild anders groß ist)
+                float kx = img.Width / 200f, ky = img.Height / 200f;
+                RectangleF S(Rectangle r) => new(r.X * kx, r.Y * ky, r.Width * kx, r.Height * ky);
+                list.Add(new Pose { Img = img, Name = name, Body = Bounds(img), Head = S(head), Face = S(face) });
+            }
+            catch { }
         try
         {
             var dir = Path.Combine(AppPaths.WorkDir, "figuren");
@@ -156,8 +176,30 @@ static class YoumuArt
     public static RectangleF HeadSrc => P(0)?.Head ?? RectangleF.Empty;
     public static RectangleF FaceSrc => P(0)?.Face ?? RectangleF.Empty;
 
-    /// Pose passend zur Stimmung: fröhlich = zweites Bild, sonst das erste (eigene Figuren nur im Wechsel).
-    public static int PoseFor(Mascot.Mood m) => m == Mascot.Mood.Happy ? Alt : 0;
+    /// Index der Pose mit diesem Namen (youmu, youmu2, wow, hehe, yes, eigene Figuren), sonst -1.
+    public static int Find(string name) => Poses.FindIndex(p => p.Name == name);
+
+    /// Pose passend zu Stimmung und Text: staunen (wow) bei großen Funden und Warnungen, verschmitzt (hehe) bei
+    /// Tipps, fröhlich (yes) bei Erfolg. Fehlt ein Bild: fröhlich/verschmitzt = zweites Bild, sonst das erste.
+    public static int PoseFor(Mascot.Mood m, string text = null)
+    {
+        if (Poses.Count == 0) return 0;
+        int Or(string name, int fallback) { int i = Find(name); return i >= 0 ? i : fallback; }
+        return Mascot.Infer(text, m) switch
+        {
+            Mascot.Mood.Happy => Or("yes", Alt),
+            Mascot.Mood.Sly => Or("hehe", Alt),
+            Mascot.Mood.Surprised or Mascot.Mood.Worried => Or("wow", 0),
+            _ => 0,
+        };
+    }
+
+    /// Runder Avatar passend zu Stimmung/Text (Chibi-Posen mit engem Gesichts-Ausschnitt).
+    public static void AvatarFor(Graphics g, RectangleF r, Color ring, Mascot.Mood m, string text = null, Color tint = default)
+    {
+        int p = PoseFor(m, text);
+        Avatar(g, r, ring, p, p > 0, tint);
+    }
 
     /// Bildausschnitt in ein Zielrechteck zeichnen (hohe Qualität).
     public static void DrawPart(Graphics g, RectangleF dst, RectangleF src, bool flip = false, int pose = 0, Color tint = default)
@@ -283,19 +325,47 @@ static class YoumuArt
         using var pen = new Pen(rp, 2f); g.DrawEllipse(pen, r);
     }
 
-    /// Programm-Icon: Gesicht auf einer nachtblauen Kristallscheibe (nur mit Bild).
+    /// Programm-Icon (nur mit Bild): Youmus Gesicht groß und kontrastreich in einer runden Scheibe mit klarem
+    /// Neon-Rahmen (Jade → Kirschblüte). Nur Ausschnitt + Tönung des Nutzerbilds, nichts nachgezeichnet.
     public static Bitmap RenderIcon(int size)
     {
         var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(bmp);
         g.Clear(Color.Transparent); Theme.Hq(g);
         bool small = size <= 24;
-        float inset = size * 0.04f;
-        var disc = new RectangleF(inset, inset + size * (small ? 0 : 0.08f), size - inset * 2, size - inset * 2 - size * (small ? 0 : 0.08f));
-        using (var bg = new LinearGradientBrush(disc, Color.FromArgb(34, 44, 84), Theme.Bg, 90f)) g.FillEllipse(bg, disc);
-        using (var pen = new Pen(Theme.Cyan, Math.Max(1f, size / 28f))) g.DrawEllipse(pen, RectangleF.Inflate(disc, -size / 56f, -size / 56f));
-        // klein: nur Gesicht (lesbar bei 16 px), groß: ganzer Kopf mit Ohren über den Rand hinaus
-        DrawPart(g, small ? new RectangleF(0, 0, size, size) : new RectangleF(size * 0.07f, size * 0.02f, size * 0.86f, size * 0.86f), small ? FaceSrc : HeadSrc);
+        float ring = small ? Math.Max(1.5f, size / 10f) : Math.Max(2f, size / 14f);
+        var disc = new RectangleF(ring / 2 + 0.5f, ring / 2 + 0.5f, size - ring - 1, size - ring - 1);
+        using (var bg = new LinearGradientBrush(disc, Color.FromArgb(40, 52, 96), Color.FromArgb(8, 10, 24), 90f)) g.FillEllipse(bg, disc);
+        var p = P(0);
+        if (p != null)
+        {
+            var st = g.Save();
+            using var clip = new GraphicsPath(); clip.AddEllipse(disc);
+            g.SetClip(clip, CombineMode.Intersect);
+            // klein: enger Gesichts-Ausschnitt (Augen füllen das Icon), groß: Gesicht mit etwas Haar
+            var src = p.Face;
+            float z = small ? 0.78f : size <= 48 ? 1.0f : 1.3f; // < 1 = näher heran, groß mit Haar
+            var c = new PointF(src.X + src.Width / 2, src.Y + src.Height * (small ? 0.56f : 0.52f));
+            float side = Math.Max(src.Width, src.Height) * z;
+            src = new RectangleF(c.X - side / 2, c.Y - side / 2, side, side);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            // mehr Kontrast und Sättigung (Tönung), damit es in der Taskleiste nicht verwäscht
+            float k = small ? 1.25f : 1.15f, o = -(k - 1) * 0.55f;
+            using var ia = new ImageAttributes();
+            ia.SetColorMatrix(new ColorMatrix(new[]
+            {
+                new float[] { k, 0, 0, 0, 0 }, new float[] { 0, k, 0, 0, 0 }, new float[] { 0, 0, k, 0, 0 },
+                new float[] { 0, 0, 0, 1, 0 }, new float[] { o, o, o, 0, 1 }
+            }));
+            g.DrawImage(p.Img, Rectangle.Round(disc), src.X, src.Y, src.Width, src.Height, GraphicsUnit.Pixel, ia);
+            g.Restore(st);
+        }
+        // Neon-Rahmen, groß mit weichem Schein
+        if (!small)
+            using (var gl = new Pen(Theme.A(Theme.Cyan, 60), ring * 2.2f)) g.DrawEllipse(gl, disc);
+        using var rb = new LinearGradientBrush(new RectangleF(0, 0, size, size), Color.FromArgb(70, 245, 205), Color.FromArgb(255, 95, 175), 45f);
+        using var pen = new Pen(rb, ring);
+        g.DrawEllipse(pen, disc);
         return bmp;
     }
 }
@@ -711,16 +781,96 @@ static class Deco
         using var nf = Theme.Ui(8f, FontStyle.Bold);
         Txt.Draw(g, name, nf, new Point((int)r.X + 14, (int)r.Y + 10), Theme.Magenta);
         var f = font ?? Theme.Ui(9.5f);
-        Txt.Draw(g, text, f, new Rectangle((int)r.X + 14, (int)r.Y + 28, (int)r.Width - 26, (int)r.Height - 32), Theme.Text, TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+        var box = new Rectangle((int)r.X + 14, (int)r.Y + 28, (int)r.Width - 26, (int)r.Height - 32);
+        // überlange Wörter (Pfade) umbrechen; passt der Text nicht in die Höhe, wortweise mit »…« kürzen (nie halbe Zeilen)
+        var shown = Shorten(Breakable(text, f, box.Width), f, box.Width, box.Height);
+        Txt.Draw(g, shown, f, box, Theme.Text, Flow | TextFormatFlags.EndEllipsis);
         if (font == null) f.Dispose();
     }
+
+    const TextFormatFlags Flow = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix;
 
     public static int BubbleHeight(string text, int width, Font font = null)
     {
         var f = font ?? Theme.Ui(9.5f);
-        int h = TextRenderer.MeasureText(text, f, new Size(width - 26, 2000), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + 42;
+        int h = Measure(Breakable(text ?? "", f, width - 26), f, width - 26) + 42;
         if (font == null) f.Dispose();
         return h;
+    }
+
+    // Messungen zwischenspeichern: die Maskottchen-Blase wird alle 50 ms neu gezeichnet
+    static readonly Dictionary<(string, string, float, int), int> measureCache = new();
+    static readonly Dictionary<(string, string, float, int), string> breakCache = new();
+
+    static int Measure(string text, Font f, int width)
+    {
+        var key = (text, f.Name, f.Size, width);
+        if (measureCache.TryGetValue(key, out var h)) return h;
+        if (measureCache.Count > 300) measureCache.Clear();
+        return measureCache[key] = TextRenderer.MeasureText(text, f, new Size(Math.Max(1, width), 4000), Flow).Height;
+    }
+
+    /// Wörter, die breiter als die Zeile sind (z. B. Pfade), an \ / . - _ bzw. notfalls zeichenweise umbrechbar machen.
+    static string Breakable(string text, Font f, int width)
+    {
+        if (string.IsNullOrEmpty(text) || width < 20) return text ?? "";
+        var key = (text, f.Name, f.Size, width);
+        if (breakCache.TryGetValue(key, out var done)) return done;
+        if (breakCache.Count > 300) breakCache.Clear();
+        int W(string s) => TextRenderer.MeasureText(s, f, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
+        var lines = text.Split('\n');
+        for (int li = 0; li < lines.Length; li++)
+        {
+            var words = lines[li].Split(' ');
+            for (int wi = 0; wi < words.Length; wi++)
+            {
+                var word = words[wi];
+                if (word.Length < 4 || W(word) <= width) continue;
+                var sb = new System.Text.StringBuilder(); var cur = "";
+                for (int i = 0; i < word.Length; i++)
+                {
+                    var next = cur + word[i];
+                    if (cur.Length > 0 && W(next) > width)
+                    {
+                        // bevorzugt hinter einem Trennzeichen umbrechen
+                        int cut = cur.LastIndexOfAny(new[] { '\\', '/', '.', '-', '_' });
+                        if (cut > 0 && cut < cur.Length - 1) { sb.Append(cur[..(cut + 1)]).Append('\n'); cur = cur[(cut + 1)..] + word[i]; }
+                        else { sb.Append(cur).Append('\n'); cur = word[i].ToString(); }
+                    }
+                    else cur = next;
+                }
+                words[wi] = sb.Append(cur).ToString();
+            }
+            lines[li] = string.Join(" ", words);
+        }
+        return breakCache[key] = string.Join("\n", lines);
+    }
+
+    /// Text so kürzen (wortweise, mit »…«), dass er in maxH passt. Passt er schon, unverändert.
+    static string Shorten(string text, Font f, int width, int maxH)
+    {
+        if (maxH <= 0 || Measure(text, f, width) <= maxH) return text;
+        var words = text.Split(' ');
+        int lo = 1, hi = words.Length - 1, best = 0;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) / 2;
+            if (Measure(string.Join(" ", words.Take(mid)) + " …", f, width) <= maxH) { best = mid; lo = mid + 1; } else hi = mid - 1;
+        }
+        return best == 0 ? text : string.Join(" ", words.Take(best)).TrimEnd(',', ';', ':', '–', '-') + " …";
+    }
+
+    /// Schrift für eine Sprechblase wählen: von size abwärts bis minSize (in 0,5-pt-Schritten), bis der Text
+    /// in maxH passt. Liefert Schrift (Aufrufer gibt sie frei) und benötigte Blasenhöhe (ggf. > maxH bei minSize).
+    public static (Font Font, int Height) FitBubble(string text, int width, int maxH, float size = 9f, float minSize = 7.5f)
+    {
+        for (float sz = size; ; sz -= 0.5f)
+        {
+            var f = Theme.Ui(Math.Max(sz, minSize));
+            int h = BubbleHeight(text, width, f);
+            if (h <= maxH || sz <= minSize) return (f, h);
+            f.Dispose();
+        }
     }
 }
 
@@ -755,7 +905,7 @@ class EmptyState : PaintedControl, Deco.IBackdrop
         var st = g.Save(); g.TranslateTransform(area.X, area.Y);
         int figH = Math.Min(300, (int)(Height * 0.55));
         int bubbleW = Math.Min(440, Width - 120);
-        var fig = YoumuArt.Figure(figH, true, Theme.Cyan, false, YoumuArt.PoseFor(mood), mood == Mascot.Mood.Worried ? Theme.A(Theme.Amber, 70) : default);
+        var fig = YoumuArt.Figure(figH, true, Theme.Cyan, false, YoumuArt.PoseFor(mood, body), mood == Mascot.Mood.Worried ? Theme.A(Theme.Amber, 70) : default);
         int figW = fig != null ? fig.Width : 150;
         int total = figW + 30 + bubbleW;
         float x0 = Math.Max(10, (Width - total) / 2f), cy = Height / 2f;

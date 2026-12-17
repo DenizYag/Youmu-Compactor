@@ -16,8 +16,8 @@ $script:GroupText = @{
     appx2   = @('Weitere Microsoft-Apps entfernen', 'Microsoft-Apps, die manche nutzen (Outlook, To Do, Kontakte, Remotehilfe). Nur entfernen, wenn du sie nicht brauchst.')
     debloat = @('Windows entschlacken', 'Schaltet Telemetrie, Copilot, Recall, Widgets, automatische Werbe-Apps sowie unnötige Hintergrunddienste, Aufgaben und Komponenten ab. Alles über »Rückgängig« zurückholbar.')
     winupd  = @('Windows- und Treiber-Updates installieren', 'Sicherheits- und Treiber-Updates direkt von Microsoft, still im Hintergrund.')
-    updates = @('Programme aktualisieren', 'Jede Zeile zeigt deine Version → die neue Version. Aktualisiert wird still über winget; offene Programme vorher schließen. Was du nicht aktualisieren willst, einfach abhaken.')
-    bigmove = @('Große Einzeldateien vom Windows-Laufwerk auslagern', 'Desktop und Downloads bleiben, wo sie sind – Programme legen dort Verknüpfungen und Zwischendateien ab, und der Desktop ist deine Arbeitsfläche. Ausgelagert werden nur große, selten gebrauchte Brocken (Videos, Archive, ISO-Abbilder, alte Installer). Auf dem Desktop bleibt eine Verknüpfung.')
+    updates = @('Programme aktualisieren', 'Jede Zeile zeigt deine Version → die neue Version. Aktualisiert wird still über winget; offene Programme vorher schließen. Was du nicht aktualisieren willst, einfach abhaken. Die neue Version ersetzt in der Regel die alte; Einstellungen und gespeicherte Daten (Profile, Spielstände) bleiben erhalten. Ausnahme: z. B. Java/JDK oder Python installieren daneben – die alte Version bleibt dann stehen.')
+    bigmove = @('Große Einzeldateien vom Windows-Laufwerk auslagern', 'Desktop und Downloads bleiben, wo sie sind – Programme legen dort Verknüpfungen und Zwischendateien ab, und der Desktop ist deine Arbeitsfläche. Ausgelagert werden nur große, seit über 30 Tagen unveränderte Brocken (Videos, Archive, ISO-Abbilder, alte Installer). Jede Zeile zeigt »Von« und »Nach«. Nur was vom Desktop kommt, bekommt dort eine Verknüpfung – sonst ist keine nötig.')
 }
 
 # Erste Zeile bzw. erster Satz – für den Vergleich »Untertitel = Warum?«
@@ -34,8 +34,24 @@ function Get-KeepList {
     try { return @([IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) | ConvertFrom-Json | ForEach-Object { $_ }) } catch { return @() }
 }
 
+# pending.json (von den Aktionen geschrieben): Fix-Ids, die erst nach einem Neustart wirken. Nur gültig,
+# solange seit dem Schreiben nicht neu gestartet wurde (gleicher Boot-Zeitpunkt).
+function Get-PendingIds {
+    $f = Join-Path $Sync.Root 'pending.json'
+    if (-not (Test-Path -LiteralPath $f)) { return @() }
+    try {
+        $j = [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        $boot = (Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime -OperationTimeoutSec 15 -ErrorAction Stop).LastBootUpTime
+        $t = [datetime]::MinValue
+        if (-not [datetime]::TryParse("$($j.boot)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$t)) { return @() }
+        if ([math]::Abs(($boot - $t).TotalSeconds) -gt 5) { return @() }   # inzwischen neu gestartet
+        return @($j.ids | ForEach-Object { "$_" } | Where-Object { $_ })
+    } catch { return @() }
+}
+
 function Set-SimpleView {
     $keep = Get-KeepList
+    $pend = @(Get-PendingIds)
     $plan = @($Sync.Data.PlanIds)
     foreach ($f in $Sync.Findings) {
         $fx = @($f.fixes)
@@ -64,7 +80,7 @@ function Set-SimpleView {
             '^restore$' { if ($quiet) { $kind = 'info'; break }; $kind = 'auto'; $st = 'Wiederherstellungspunkte einschalten'; $why = 'Damit lässt sich Windows nach einem missglückten Update oder Treiber auf einen funktionierenden Stand zurücksetzen.' }
             '^(winupdate|drv-wu)$' { $grp = 'winupd' }
             '^updates$' { $kind = 'info'; break }   # Übersicht; die einzelnen Programme stehen als Liste in der Gruppe »updates«
-            '^upd-' { $kind = 'auto'; $grp = 'updates'; $st = ($f.title -replace '^Update: ', ''); $why = 'Deine Version → neue Version. Still über winget, Programm vorher schließen.'; break }
+            '^upd-' { $kind = 'auto'; $grp = 'updates'; $st = ($f.title -replace '^Update: ', ''); $why = 'Deine Version → neue Version. ' + $(if ($f.rec) { $f.rec } else { 'Still über winget, Programm vorher schließen.' }); break }
             '^unused-(?!E$|F$|[A-Z]$)' {
                 $n = $f.title -replace '^Ungenutzt: ', '' -replace ' – .*$', ''
                 $st = "$n deinstallieren"; $why = (($f.title -replace '^.* – ', '') + '.') -replace '^n', 'N'
@@ -128,6 +144,13 @@ function Set-SimpleView {
             $f.fixes = @($fx) + @(New-Fix 'run:fw-reboot' 'Ins BIOS neu starten'); $fx = @($f.fixes)
         }
         if ($keep -contains $id) { $kind = 'kept'; $f.kept = $true }
+        # Wartet auf Neustart: schon erledigt (pending.json) oder von der Prüfung selbst erkannt (z. B. Speicherintegrität)
+        $isPend = [bool]$f.pending -or ($pend.Count -and @($fx | Where-Object { $pend -contains "$($_.id)" }).Count)
+        if ($isPend) {
+            $f.pending = $true
+            foreach ($x in $fx) { $x.available = $false }
+            $sub = 'Wartet auf Neustart – die Änderung wirkt erst danach.'
+        }
 
         # Untertitel (Zeile unter dem Titel) und »Warum« dürfen nie gleich lauten.
         # sub = kurz, was passiert (Hinweis der Aktion); bei Anleitungen die erste Zeile von »So geht's«.
@@ -142,7 +165,7 @@ function Set-SimpleView {
         }
         $f.kind = $kind; $f.group = $grp; $f.stitle = $st; $f.swhy = $why; $f.todo = $todo; $f.sub = $sub
         $f.pick = $(if ($p) { $p.id } else { '' })
-        $f.ready = [bool]($p -and $p.available)
+        $f.ready = [bool]($p -and $p.available -and -not $isPend)
     }
     $Sync.GroupText = $script:GroupText
 }

@@ -1,4 +1,104 @@
 ﻿# Umsetzung der Vorschläge. Jede Aktion gibt einen kurzen Ergebnistext zurück oder wirft einen Fehler.
+# Zusatzangaben fürs Ergebnis (Neustart nötig, Suchlink, Von/Nach) setzt eine Aktion über Set-FixInfo.
+
+function Set-FixInfo {
+    param([switch]$Reboot, [string]$Url, [string]$From, [string]$To, $Packages)
+    if ($null -eq $Sync.FixExtra) { $Sync.FixExtra = @{} }
+    if ($Reboot) { $Sync.FixExtra.reboot = $true }
+    if ($Url) { $Sync.FixExtra.url = $Url }
+    if ($From) { $Sync.FixExtra.from = $From }
+    if ($To) { $Sync.FixExtra.to = $To }
+    if ($null -ne $Packages) { $Sync.FixExtra.packages = @($Packages) }
+}
+
+# Nach einer Registry-Änderung zurücklesen: steht der Wert nicht drin, ist der Fix nicht erledigt
+function Assert-RegValue([string]$Path, [string]$Name, $Expected, [string]$What) {
+    $cur = Get-RegValue $Path $Name
+    if ($Expected -is [array]) { $ok = $cur -is [array] -and $cur.Count -ge 1 -and [int]$cur[0] -eq [int]$Expected[0] }
+    else { $ok = $null -ne $cur -and "$cur" -eq "$Expected" }
+    if (-not $ok) { throw ("{0}: Änderung wurde nicht übernommen ({1} ist {2}) – Windows oder eine Richtlinie blockiert sie" -f $What, $Name, $(if ($null -eq $cur) { 'nicht gesetzt' } else { "$cur" })) }
+}
+
+# Erwartete Dauer je Aktion in ms (Startwert für die Zeitschätzung der App; die App passt sie nach echten Dauern an)
+function Get-FixExpectMs([string]$Id) {
+    switch -Regex ($Id) {
+        '^winget-all$' { $n = [int]$Sync.Data.WingetCount; if ($n -lt 1) { $n = 5 }; return $n * 40000 }
+        '^winget:' { return 40000 }
+        '^wu-install:drivers' { return 300000 }
+        '^wu-install' { return 600000 }
+        '^sfc$' { return 900000 }
+        '^dism-' { return 900000 }
+        '^(uninstall|uninstall-game):' { return 60000 }
+        '^appx-remove:' { return 15000 }
+        '^feature-off:' { return 90000 }
+        '^defender-quickscan' { return 300000 }
+        '^defender-update' { return 60000 }
+        '^chkdsk:' { return 120000 }
+        '^(move-|remove-oldcopy)' { return 120000 }
+        '^(clean:|recycle-empty|dupes-recycle|installers-recycle|steam-dl-clean)' { return 20000 }
+        '^restore-' { return 30000 }
+        '^(tweak|startup-|hvci-off|uac-|gamemode|gamedvr|hags-on|mouseaccel|faststart|cpu-max|powerplan|path-clean|dns-flush)' { return 1000 }
+        '^(svc-|task-off|guest-off|firewall-on|smb1-off|pua-on|wu-on|trim-on|defrag-task|hibernate-off|pagefile-auto|net-reset|chkdsk-fix)' { return 3000 }
+        default { return 5000 }
+    }
+}
+
+# winget-Fehler in Klartext. Ergebnis @{ State = ok|reboot|err; Reason }
+function Get-WingetReason([int]$Code, [string]$Out) {
+    if ($Code -eq 0) { return @{ State = 'ok'; Reason = '' } }
+    $hex = '0x{0:X8}' -f $Code
+    $o = "$Out"
+    if ($hex -in '0x8A150109', '0x8A15010B') { return @{ State = 'reboot'; Reason = 'Neustart nötig, um das Update abzuschließen' } }
+    if ($hex -eq '0x8A15010D') { return @{ State = 'ok'; Reason = 'war schon aktuell' } }
+    if ($o -match '(?i)(installer failed with exit code|Installer.{0,40}Exitcode)\D{0,4}(-?\d+)') { return @{ State = 'err'; Reason = "Installer des Herstellers ist fehlgeschlagen (Code $($matches[2]))" } }
+    $map = @{
+        '0x8A15002B' = 'Kein passendes Update gefunden (installierte Version passt nicht oder ist unbekannt)'
+        '0x8A150056' = 'Das Programm läuft noch und muss vorher geschlossen werden'
+        '0x8A150101' = 'Das Programm läuft noch und muss vorher geschlossen werden'
+        '0x8A150111' = 'Das Programm läuft noch und muss vorher geschlossen werden'
+        '0x8A150103' = 'Eine Datei des Programms ist gerade in Benutzung – Programm schließen'
+        '0x8A150102' = 'Eine andere Installation läuft gerade – später erneut versuchen'
+        '0x8A150011' = 'Prüfsumme des Installers falsch (Hersteller hat die Datei geändert) – später erneut versuchen'
+        '0x8A150008' = 'Download fehlgeschlagen – Internetverbindung prüfen'
+        '0x8A150107' = 'Keine Netzwerkverbindung'
+        '0x8A150014' = 'Paket nicht gefunden'
+        '0x8A150017' = 'Paket nicht gefunden'
+        '0x8A150010' = 'Kein passender Installer für dieses System'
+        '0x8A150105' = 'Nicht genug Speicherplatz'
+        '0x8A150106' = 'Nicht genug Arbeitsspeicher'
+        '0x8A15010A' = 'Erst neu starten, dann erneut versuchen'
+        '0x8A15010C' = 'Installation wurde abgebrochen'
+        '0x8A15010E' = 'Eine neuere Version ist schon installiert'
+        '0x8A15010F' = 'Durch eine Richtlinie blockiert'
+        '0x8A150104' = 'Eine benötigte Komponente fehlt'
+        '0x8A150108' = 'Installer-Fehler – Hersteller-Support nötig'
+        '0x8A150114' = 'Dieses Programm lässt sich nicht per winget aktualisieren'
+        '0x8A150006' = 'Installer ließ sich nicht starten'
+        '0x8A150005' = 'Abgebrochen'
+    }
+    if ($map.ContainsKey($hex)) { return @{ State = 'err'; Reason = $map[$hex] } }
+    $rx = [ordered]@{
+        '(?i)hash.{0,40}(not match|mismatch)|Hash.{0,60}stimmt nicht' = 'Prüfsumme des Installers falsch – später erneut versuchen'
+        '(?i)no applicable (update|upgrade)|kein anwendbares' = 'Kein passendes Update gefunden'
+        '(?i)version.{0,30}cannot be determined|Version.{0,40}nicht (ermittelt|bestimmt)' = 'Installierte Version unbekannt – winget kann nicht vergleichen'
+        '(?i)no installed package|kein installiertes Paket' = 'Paket nicht gefunden'
+        '(?i)currently running|in use|wird (gerade|derzeit) (ausgeführt|verwendet)' = 'Das Programm läuft noch und muss vorher geschlossen werden'
+        '(?i)download.{0,30}fail|Download.{0,40}fehl' = 'Download fehlgeschlagen – Internetverbindung prüfen'
+        '(?i)restart|reboot|Neustart' = 'Neustart nötig, dann erneut versuchen'
+    }
+    foreach ($k in $rx.Keys) { if ($o -match $k) { return @{ State = 'err'; Reason = $rx[$k] } } }
+    $tail = (($o -split "`r?`n") | ForEach-Object { ($_ -split "`r")[-1].Trim() } | Where-Object { $_ -and $_ -notmatch '^[\s\-\\|/█▒]+$' } | Select-Object -Last 1)
+    @{ State = 'err'; Reason = ("winget-Fehler $hex" + $(if ($tail) { ": $tail" })) }
+}
+
+# Ein Paket per winget aktualisieren. Ergebnis @{ State; Reason; Name; Version; Url }
+function Invoke-WingetUpgrade([string]$Wg, [string]$Id, [string]$Name, [string]$Version) {
+    if (-not $Name) { $info = $Sync.Data.WingetInfo; if ($info -and $info[$Id]) { $Name = $info[$Id].Name; $Version = $info[$Id].Version } }
+    if (-not $Name) { $Name = $Id }
+    $o = & $Wg upgrade --id $Id --exact --silent --include-unknown --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-String
+    $r = Get-WingetReason ([int]$LASTEXITCODE) $o
+    @{ State = $r.State; Reason = $r.Reason; Name = $Name; Version = $Version; Url = $(if ($r.State -eq 'err') { Get-UpdateSearchUrl $Name $Version } else { '' }) }
+}
 
 function Get-StartupApprovedPath([string]$Scope) {
     switch ($Scope) {
@@ -18,6 +118,7 @@ function Set-StartupState([string]$Key, [bool]$Enable) {
     $bytes = [byte[]](@($first, 0, 0, 0) + [BitConverter]::GetBytes((Get-Date).ToFileTime()))
     $lbl = if ($Enable) { "Autostart »$name« eingeschaltet" } else { "Autostart »$name« abgeschaltet" }
     Set-RegTracked $ap $name $bytes 'Binary' $lbl
+    Assert-RegValue $ap $name $bytes $lbl
     if ($Enable) { "Autostart »$name« eingeschaltet" } else { "Autostart »$name« abgeschaltet (rückgängig über erneuten Scan oder Task-Manager)" }
 }
 
@@ -65,10 +166,10 @@ function Invoke-Fix([string]$FixId) {
         'startup-off' { return Set-StartupState $arg $false }
         'startup-on' { return Set-StartupState $arg $true }
         'svc-manual' { $s = Get-Service $arg -ErrorAction Stop; $old = $s.StartType; Set-Service $arg -StartupType Manual -ErrorAction Stop; Add-Undo @{ kind = 'service'; label = "Dienst $($s.DisplayName) auf Manuell"; name = $arg; old = "$old" }; return "Dienst $($s.DisplayName): $old → Manuell" }
-        'trim-on' { fsutil behavior set DisableDeleteNotify 0 | Out-Null; return 'TRIM eingeschaltet' }
-        'defrag-task-on' { Enable-ScheduledTask -TaskPath '\Microsoft\Windows\Defrag\' -TaskName 'ScheduledDefrag' | Out-Null; return 'Automatische Laufwerksoptimierung eingeschaltet' }
-        'hibernate-off' { powercfg /h off; return 'Ruhezustand abgeschaltet, hiberfil.sys entfernt' }
-        'faststart-off' { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' HiberbootEnabled 0 -Type DWord; return 'Schnellstart abgeschaltet' }
+        'trim-on' { $o = fsutil behavior set DisableDeleteNotify 0 2>&1 | Out-String; if ($LASTEXITCODE -ne 0) { throw "TRIM ließ sich nicht einschalten: $(Format-Reason $o)" }; return 'TRIM eingeschaltet' }
+        'defrag-task-on' { Enable-ScheduledTask -TaskPath '\Microsoft\Windows\Defrag\' -TaskName 'ScheduledDefrag' -ErrorAction Stop | Out-Null; return 'Automatische Laufwerksoptimierung eingeschaltet' }
+        'hibernate-off' { $o = powercfg /h off 2>&1 | Out-String; if ($LASTEXITCODE -ne 0) { throw "Ruhezustand ließ sich nicht abschalten: $(Format-Reason $o)" }; return 'Ruhezustand abgeschaltet, hiberfil.sys entfernt' }
+        'faststart-off' { $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'; Set-ItemProperty $k HiberbootEnabled 0 -Type DWord -ErrorAction Stop; Assert-RegValue $k HiberbootEnabled 0 'Schnellstart'; return 'Schnellstart abgeschaltet' }
         'powerplan' {
             $g = @{ balanced = '381b4222-f694-41f0-9685-ff5bb260df2e'; high = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c' }[$arg]
             $list = (powercfg /list) -join "`n"
@@ -99,8 +200,12 @@ function Invoke-Fix([string]$FixId) {
         'defender-quickscan' { Write-PcLog 'Defender-Schnellscan läuft …'; Start-MpScan -ScanType QuickScan -ErrorAction Stop; $t = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.InitialDetectionTime -gt (Get-Date).AddMinutes(-60) }).Count; return "Schnellscan fertig, $t Funde" }
         'defender-fullscan' { Start-MpScan -ScanType FullScan -AsJob | Out-Null; return 'Vollständiger Scan läuft im Hintergrund (Fortschritt in Windows-Sicherheit)' }
         'dns-flush' { Clear-DnsClientCache; return 'DNS-Cache geleert' }
-        'net-reset' { netsh winsock reset | Out-Null; netsh int ip reset | Out-Null; return 'Netzwerk zurückgesetzt – bitte neu starten' }
-        'appx-remove' { Remove-AppxPackage -Package $arg -ErrorAction Stop; return "App entfernt: $(($arg -split '_')[0])" }
+        'net-reset' { $o = netsh winsock reset 2>&1 | Out-String; if ($LASTEXITCODE -ne 0) { throw "Netzwerk-Reset fehlgeschlagen: $(Format-Reason $o)" }; netsh int ip reset | Out-Null; Set-FixInfo -Reboot; return 'Netzwerk zurückgesetzt – wirkt nach Neustart' }
+        'appx-remove' {
+            Remove-AppxPackage -Package $arg -ErrorAction Stop
+            if (Get-AppxPackage | Where-Object { $_.PackageFullName -eq $arg }) { throw "App $(($arg -split '_')[0]) ist noch installiert" }
+            return "App entfernt: $(($arg -split '_')[0])"
+        }
         'uninstall' { return Invoke-Uninstall $arg }
 
         'path-clean-user' {
@@ -126,34 +231,66 @@ function Invoke-Fix([string]$FixId) {
         }
         'winget' {
             $wg = Get-WingetPath; if (-not $wg) { throw 'winget nicht gefunden' }
-            Write-PcLog "Aktualisiere $arg …"
-            $o = & $wg upgrade --id $arg --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-String
-            $code = $LASTEXITCODE
-            if ($code -ne 0) { throw ("Update von {0} fehlgeschlagen (Code {1}): {2}" -f $arg, $code, ((($o -split "`r?`n") | Where-Object { $_.Trim() -and $_ -notmatch '^[\s\-\\|/█▒]+$' } | Select-Object -Last 2) -join ' ')) }
-            return "$arg aktualisiert"
+            $info = if ($Sync.Data.WingetInfo) { $Sync.Data.WingetInfo[$arg] } else { $null }
+            $nm = if ($info) { $info.Name } else { $arg }
+            Write-PcLog "Aktualisiere $nm …"; Send-StepNote "Aktualisiere $nm …"
+            $r = Invoke-WingetUpgrade $wg $arg
+            if ($r.State -eq 'err') { Set-FixInfo -Url $r.Url; throw "$($r.Name): $($r.Reason)" }
+            if ($r.State -eq 'reboot') { Set-FixInfo -Reboot; return "$($r.Name) aktualisiert – wirkt nach Neustart" }
+            return "$($r.Name) aktualisiert" + $(if ($info -and $info.Available) { " ($($info.Version) → $($info.Available))" })
         }
         'winget-all' {
             $wg = Get-WingetPath; if (-not $wg) { throw 'winget nicht gefunden' }
+            Send-StepNote 'Frage winget nach verfügbaren Updates …'
             $list = @(Get-WingetUpgrades | Where-Object { $_.Id })
-            $ok = 0; $bad = @()
-            foreach ($x in $list) {
-                Write-PcLog "Aktualisiere $($x.Name) …"
-                & $wg upgrade --id $x.Id --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-Null
-                if ($LASTEXITCODE -eq 0) { $ok++ } else { $bad += $x.Name }
+            # Nur was der Scan als Update angeboten hat: zum Deinstallieren Vorgeschlagenes (RemoveSuggest) bleibt draußen
+            $offered = $Sync.Data.WingetInfo
+            if ($offered -and $offered.Count) { $list = @($list | Where-Object { $offered.ContainsKey($_.Id) }) }
+            elseif ($Sync.Data.RemoveSuggest) {
+                $rmN = @($Sync.Data.RemoveSuggest | ForEach-Object { "$($_.Name)".ToLowerInvariant() } | Where-Object { $_.Length -ge 4 })
+                $list = @($list | Where-Object { $n = "$($_.Name)".ToLowerInvariant(); -not @($rmN | Where-Object { $n.StartsWith($_) -or $_.StartsWith($n) }).Count })
             }
+            if (-not $list.Count) { return 'Alle angebotenen Programme sind bereits aktuell' }
+            $ok = 0; $bad = @(); $pk = @(); $k = 0; $reb = $false
+            foreach ($x in $list) {
+                $k++
+                Write-PcLog "Aktualisiere $($x.Name) ($k von $($list.Count)) …"; Send-StepNote "Paket $k von $($list.Count): $($x.Name)"
+                $r = Invoke-WingetUpgrade $wg $x.Id $x.Name $x.Version
+                $pk += [ordered]@{ id = $x.Id; name = $x.Name; ok = ($r.State -ne 'err'); msg = $(if ($r.State -eq 'err') { $r.Reason } elseif ($r.State -eq 'reboot') { 'aktualisiert – wirkt nach Neustart' } else { "aktualisiert ($($x.Version) → $($x.Available))" }); url = $r.Url }
+                if ($r.State -eq 'err') { $bad += "$($x.Name) ($($r.Reason))"; Write-PcLog "  $($x.Name): $($r.Reason)" } else { $ok++; if ($r.State -eq 'reboot') { $reb = $true } }
+            }
+            Set-FixInfo -Packages $pk
+            if ($reb) { Set-FixInfo -Reboot }
             $msg = "$ok von $($list.Count) Programmen aktualisiert"
-            if ($bad.Count) { $msg += ". Nicht geklappt: " + ($bad -join ', ') + ' (manuell oder über das Programm selbst aktualisieren)' }
+            if ($bad.Count) {
+                Set-FixInfo -Url (@($pk | Where-Object { -not $_.ok })[0].url)
+                throw ("$msg. Nicht geklappt: " + ($bad -join '; '))
+            }
             return $msg
         }
-        'tweak' { return Invoke-Tweak $arg }
-        'pua-on' { Set-MpPreference -PUAProtection Enabled -ErrorAction Stop; return 'PUA-Schutz eingeschaltet' }
+        'tweak' {
+            if ($arg -eq 'widgets') { return Disable-Widgets }
+            $m = Invoke-Tweak $arg
+            $t = $script:Tweaks | Where-Object { $_.id -eq $arg } | Select-Object -First 1
+            if ($t) { Assert-RegValue $t.path $t.name $t.good $t.label }
+            return $m
+        }
+        'pua-on' { Set-MpPreference -PUAProtection Enabled -ErrorAction Stop; if ((Get-MpPreference).PUAProtection -ne 1) { throw 'PUA-Schutz ist weiterhin aus (evtl. durch Richtlinie gesperrt)' }; return 'PUA-Schutz eingeschaltet' }
         'start-app' { if (-not (Test-Path -LiteralPath $arg)) { throw "Nicht gefunden: $arg" }; Start-Process -FilePath $arg; return "Gestartet: $([IO.Path]::GetFileName($arg))" }
         'wu-install' { return Install-WindowsUpdates $arg }
         'move-folder' { return Move-KnownFolder $arg }
         'move-game' { return Move-GameFolder $arg }
         'move-item' { return Move-DataItem $arg }
         'uninstall-game' { return Remove-Game $arg }   # Name beginnt mit »uninstall«: Zeitlimit 20 Min in Invoke-Fixes
-        'hvci-off' { Set-RegTracked 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' 'Enabled' 0 'DWord' 'Speicherintegrität'; return 'Speicherintegrität aus – wirkt nach dem Neustart' }
+        'hvci-off' {
+            $pol = Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard' 'HypervisorEnforcedCodeIntegrity'
+            if ($pol -in 1, 2) { throw 'Speicherintegrität wird per Richtlinie erzwungen (Gruppenrichtlinie/Firma) – hier nicht abschaltbar' }
+            $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity'
+            Set-RegTracked $k 'Enabled' 0 'DWord' 'Speicherintegrität'
+            Assert-RegValue $k 'Enabled' 0 'Speicherintegrität'
+            Set-FixInfo -Reboot
+            return 'Speicherintegrität aus – wirkt nach dem Neustart'
+        }
         'cpu-max-100' { powercfg /setacvalueindex scheme_current sub_processor PROCTHROTTLEMAX 100; powercfg /setdcvalueindex scheme_current sub_processor PROCTHROTTLEMAX 100; powercfg /setactive scheme_current; return 'CPU darf wieder voll takten' }
         'svc-disable' { return Disable-BloatService $arg }
         'task-off' { return Disable-BloatTask $arg }
@@ -166,6 +303,8 @@ function Invoke-Fix([string]$FixId) {
         'uac-default' {
             Set-RegTracked 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'ConsentPromptBehaviorAdmin' 5 'DWord' 'UAC: Nachfragen auf Standard'
             Set-RegTracked 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'PromptOnSecureDesktop' 1 'DWord' 'UAC: sicherer Desktop'
+            Assert-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'ConsentPromptBehaviorAdmin' 5 'UAC'
+            Assert-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'PromptOnSecureDesktop' 1 'UAC'
             return 'Benutzerkontensteuerung auf Windows-Standard'
         }
         'remove-oldcopy' { return Remove-OldFolderCopy $arg }
@@ -173,8 +312,8 @@ function Invoke-Fix([string]$FixId) {
         'dism-restore' { return Invoke-Native 'dism.exe' @('/Online', '/Cleanup-Image', '/RestoreHealth', '/English') 'DISM-Reparatur' }
         'dism-cleanup' { return Invoke-Native 'dism.exe' @('/Online', '/Cleanup-Image', '/StartComponentCleanup', '/English') 'Komponentenspeicher-Bereinigung' }
         'chkdsk' { return Invoke-Native 'chkdsk.exe' @("$($arg):", '/scan') "Online-Prüfung $($arg):" }
-        'chkdsk-fix' { Repair-Volume -DriveLetter $arg -OfflineScanAndFix -ErrorAction Stop | Out-Null; return "Reparatur von $($arg): beim nächsten Neustart geplant" }
-        'restore-enable' { Enable-ComputerRestore -Drive "$env:SystemDrive\"; Checkpoint-Computer -Description 'Youmu Compactor' -RestorePointType MODIFY_SETTINGS; return 'Computerschutz an, Wiederherstellungspunkt erstellt' }
+        'chkdsk-fix' { Repair-Volume -DriveLetter $arg -OfflineScanAndFix -ErrorAction Stop | Out-Null; Set-FixInfo -Reboot; return "Reparatur von $($arg): beim nächsten Neustart geplant" }
+        'restore-enable' { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop; Checkpoint-Computer -Description 'Youmu Compactor' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop; return 'Computerschutz an, Wiederherstellungspunkt erstellt' }
         'restore-point' { Checkpoint-Computer -Description 'Youmu Compactor' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop; return 'Wiederherstellungspunkt erstellt' }
         'run' {
             switch ($arg) {
@@ -202,6 +341,8 @@ function Move-KnownFolder([string]$Arg) {
     $usf = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
     $sf = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders'
     Set-ItemProperty $usf $kf.Key $dst -Type ExpandString
+    Assert-RegValue $usf $kf.Key $dst "Ordner $name"
+    Set-FixInfo -From $src -To $dst
     Set-ItemProperty $sf $kf.Key $dst -ErrorAction SilentlyContinue
     if ($name -eq 'Downloads' -and (Get-RegValue $usf '{7D83EE9B-2244-4E70-B1F5-5393042AF1E4}')) { Set-ItemProperty $usf '{7D83EE9B-2244-4E70-B1F5-5393042AF1E4}' $dst -Type ExpandString }
     Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
@@ -234,27 +375,45 @@ function Invoke-Fixes([string[]]$Ids) {
         try { Checkpoint-Computer -Description 'Youmu Compactor vor Änderungen' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop; Write-PcLog 'Wiederherstellungspunkt erstellt' }
         catch { Write-PcLog "Hinweis: kein Wiederherstellungspunkt ($($_.Exception.Message))" }
     }
-    # Jede Aktion im Arbeits-Runspace mit Zeitlimit (siehe New-StepWorker). Umzüge laufen ohne Limit,
-    # weil ein abgebrochener Umzug halb kopierte Ordner hinterlassen würde.
-    $worker = $null
+    # Jede Aktion im Arbeits-Runspace mit Zeitlimit, Überspringen (skip.flag) und Leerlauf-Erkennung (siehe Invoke-StepWorker).
+    # Umzüge laufen ohne Zeitlimit und ohne Leerlauf-Abbruch, weil ein abgebrochener Umzug halb kopierte Ordner hinterlassen würde.
+    $worker = $null; $pending = @()
     for ($i = 0; $i -lt $Ids.Count; $i++) {
         $id = $Ids[$i]
         $limit = switch -Regex ($id) { '^move-' { 0 } '^(sfc|dism-|winget-all|wu-install)' { 3600 } '^(uninstall|winget|defender-quickscan|chkdsk)' { 1200 } '^feature-' { 240 } default { 300 } }
-        Send-EngineLine "@S|$i|$limit"; $sw = [Diagnostics.Stopwatch]::StartNew(); $st = 'ok'
+        # Defender-Scan und Wiederherstellungspunkt arbeiten in Systemdiensten (keine eigene CPU/I/O) -> keine Leerlauf-Erkennung
+        $idle = switch -Regex ($id) { '^(move-|defender-|restore-)' { 0 } '^(wu-install|sfc|dism-|feature-off)' { 300 } default { 180 } }
+        $svc = $id -match '^(wu-install|sfc|dism-|feature-off|winget|uninstall|appx-remove)'
+        $Sync.CurStep = $i; $Sync.FixExtra = @{}
+        Send-EngineLine "@S|$i|$limit|$(Get-FixExpectMs $id)"; $sw = [Diagnostics.Stopwatch]::StartNew(); $st = 'ok'; $msg = ''; $err = ''
         if (-not $worker) { try { $worker = New-StepWorker } catch { Write-PcLog "Arbeits-Runspace: $($_.Exception.Message)" } }
         if ($worker) {
             $Sync.FixMsg = $null
-            $r = Invoke-StepWorker $worker ([scriptblock]::Create("`$Sync.FixMsg = [string](Invoke-Fix '$($id -replace "'", "''")')")) $(if ($limit) { $limit } else { 86400 })
-            if ($r.TimedOut) { $st = 'err'; $worker = $null; $err = "Nach $limit s abgebrochen – Windows hat nicht geantwortet" }
+            $r = Invoke-StepWorker $worker ([scriptblock]::Create("`$Sync.FixMsg = [string](Invoke-Fix '$($id -replace "'", "''")')")) $(if ($limit) { $limit } else { 86400 }) -Index $i -IdleSec $idle -Servicing:$svc
+            if ($r.Skipped) { $st = 'skip'; $worker = $null; $err = Get-SkipReason $r }
+            elseif ($r.TimedOut) { $st = 'err'; $worker = $null; $err = "Nach $limit s abgebrochen – Windows hat nicht geantwortet" }
             elseif ($r.Error) { $st = 'err'; $err = ($r.Error -split "`n")[0] }
-            else { $msg = $Sync.FixMsg }
+            else { $msg = "$($Sync.FixMsg)" }
         } else {
-            try { $msg = Invoke-Fix $id } catch { $st = 'err'; $err = $_.Exception.Message }
+            try { $msg = [string](Invoke-Fix $id) } catch { $st = 'err'; $err = $_.Exception.Message }
         }
-        if ($st -eq 'ok') { $Sync.FixResults[$id] = @{ ok = $true; msg = "$msg" }; Write-PcLog "OK  $msg" }
-        else { $Sync.FixResults[$id] = @{ ok = $false; msg = $err }; Write-PcLog "FEHLER  $id – $err" }
-        Send-EngineLine ("@E|{0}|{1}|{2}" -f $i, [int]$sw.Elapsed.TotalMilliseconds, $st)
+        $x = $Sync.FixExtra; if ($null -eq $x) { $x = @{} }
+        if ($st -eq 'ok' -and $x.reboot) { $st = 'reboot' }
+        $res = [ordered]@{ ok = ($st -in 'ok', 'reboot'); msg = $(if ($st -in 'ok', 'reboot') { $msg } else { $err }) }
+        if ($x.reboot) { $res.reboot = $true }
+        if ($x.url -and $st -eq 'err') { $res.url = $x.url }
+        if ($x.from) { $res.from = $x.from }
+        if ($x.to) { $res.to = $x.to }
+        if ($x.packages) { $res.packages = @($x.packages) }
+        if ($st -eq 'skip') { $res.skipped = $true }
+        $Sync.FixResults[$id] = $res
+        if ($st -eq 'reboot') { $pending += $id }
+        if ($res.ok) { Write-PcLog "OK  $msg" } elseif ($st -eq 'skip') { Write-PcLog "ÜBERSPRUNGEN  $id – $err" } else { Write-PcLog "FEHLER  $id – $err" }
+        $why = switch ($st) { 'reboot' { 'Wirkt nach Neustart' } 'ok' { '' } default { $err } }
+        Send-EngineLine ("@E|{0}|{1}|{2}|{3}" -f $i, [int]$sw.Elapsed.TotalMilliseconds, $st, (Format-Reason $why))
     }
+    $Sync.CurStep = -1
+    if ($pending.Count) { try { Add-PendingReboot $pending } catch { Write-PcLog "pending.json: $($_.Exception.Message)" } }
     if ($worker) { try { $worker.Runspace.Dispose() } catch {} }
     $gain = (Get-Volume -DriveLetter C).SizeRemaining - $before
     Write-PcLog ("Fertig. C: hat jetzt {0} mehr frei." -f (Format-Bytes ([math]::Max(0, $gain))))
@@ -266,43 +425,64 @@ function Invoke-Fixes([string[]]$Ids) {
 
 # Windows-/Treiber-Updates suchen, laden, installieren – still, in eigenem Thread mit hartem Zeitlimit
 # (Treiber 20 Min, sonst 55 Min; das Limit der Aktionsschleife liegt mit 60 Min darüber, damit hier eine klare Meldung entsteht).
+# Einzeln laden und installieren, damit die App »Lade 3 von 7« / »Installiere 3 von 7« zeigen kann (@P) und ein
+# fehlerhaftes Update die anderen nicht mitreißt.
 function Install-WindowsUpdates([string]$What) {
     $crit = if ($What -eq 'drivers') { "IsInstalled=0 and IsHidden=0 and Type='Driver'" } else { "IsInstalled=0 and IsHidden=0 and Type='Software'" }
     $minutes = if ($What -eq 'drivers') { 20 } else { 55 }
     $kind = if ($What -eq 'drivers') { 'Treiber-Update' } else { 'Update' }
     $ps = [PowerShell]::Create()
     [void]$ps.AddScript({
-            param($Crit, $Emit, $Kind)
+            param($Crit, $Emit, $Kind, $Idx)
             function L([string]$m) { if ($Emit) { [Console]::Out.WriteLine(('@L|{0:HH:mm:ss}  {1}' -f (Get-Date), $m)); [Console]::Out.Flush() } }
+            function P([string]$m) { if ($Emit -and $Idx -ge 0) { $t = ($m -replace '\|', '/'); if ($t.Length -gt 120) { $t = $t.Substring(0, 117) + '…' }; [Console]::Out.WriteLine("@P|$Idx|$t"); [Console]::Out.Flush() } }
+            $res = @{ Ok = @(); Failed = @(); Reboot = $false; Skipped = 0; Total = 0; Error = $null }
             try {
                 $s = New-Object -ComObject Microsoft.Update.Session
                 $s.ClientApplicationID = 'Youmu Compactor'
-                L "Suche $($Kind)s …"
-                $res = $s.CreateUpdateSearcher().Search($Crit)
-                $col = New-Object -ComObject Microsoft.Update.UpdateColl
-                $skipped = 0; $names = @()
-                foreach ($u in $res.Updates) { if ($u.EulaAccepted) { [void]$col.Add($u); $names += $u.Title } else { $skipped++ } }
-                if ($col.Count -eq 0) { return "Keine installierbaren $($Kind)s gefunden" + $(if ($skipped) { " ($skipped brauchen eine Lizenzbestätigung – bitte über Windows Update installieren)" } else { '' }) }
-                L "Lade $($col.Count) $Kind(s) herunter …"
-                $dl = $s.CreateUpdateDownloader(); $dl.Updates = $col; [void]$dl.Download()
-                L 'Installiere …'
-                $in = $s.CreateUpdateInstaller(); $in.Updates = $col; $in.ForceQuiet = $true
-                $r = $in.Install()
-                $txt = @{ 2 = 'erfolgreich'; 3 = 'teilweise erfolgreich'; 4 = 'fehlgeschlagen'; 5 = 'abgebrochen' }[[int]$r.ResultCode]
-                if ([int]$r.ResultCode -ge 4) { return "ERR|Installation $txt (Code $($r.ResultCode))" }
-                "$($col.Count) $Kind(s) $txt" + $(if ($r.RebootRequired) { ' – NEUSTART nötig' } else { '' }) + $(if ($skipped) { ", $skipped übersprungen (Lizenzbestätigung über Windows Update)" } else { '' }) + ': ' + (($names | Select-Object -First 5) -join '; ')
-            } catch { "ERR|$($_.Exception.Message)" }
-        }).AddArgument($crit).AddArgument([bool]$Sync.Emit).AddArgument($kind)
+                L "Suche $($Kind)s …"; P "Windows Update sucht nach $($Kind)s (dauert oft 2–10 min) …"
+                $sr = $s.CreateUpdateSearcher().Search($Crit)
+                $todo = @()
+                foreach ($u in $sr.Updates) { if ($u.EulaAccepted) { $todo += $u } else { $res.Skipped++ } }
+                $n = $todo.Count; $res.Total = $n
+                if (-not $n) { return $res }
+                $k = 0; $ready = @()
+                foreach ($u in $todo) {
+                    $k++; P "Windows Update lädt $k von ${n}: $($u.Title)"
+                    try {
+                        if (-not $u.IsDownloaded) { $c = New-Object -ComObject Microsoft.Update.UpdateColl; [void]$c.Add($u); $dl = $s.CreateUpdateDownloader(); $dl.Updates = $c; [void]$dl.Download() }
+                        if ($u.IsDownloaded) { $ready += $u } else { $res.Failed += "$($u.Title) (Download fehlgeschlagen)" }
+                    } catch { $res.Failed += "$($u.Title) (Download: $($_.Exception.Message))" }
+                }
+                $k = 0
+                foreach ($u in $ready) {
+                    $k++; P "Windows Update installiert $k von $($ready.Count): $($u.Title)"; L "Installiere $($u.Title) …"
+                    try {
+                        $c = New-Object -ComObject Microsoft.Update.UpdateColl; [void]$c.Add($u)
+                        $in = $s.CreateUpdateInstaller(); $in.Updates = $c; $in.ForceQuiet = $true
+                        $r = $in.Install()
+                        if ([int]$r.ResultCode -in 2, 3) { $res.Ok += $u.Title; if ($r.RebootRequired) { $res.Reboot = $true } }
+                        else { $res.Failed += "$($u.Title) (Ergebnis $([int]$r.ResultCode), HRESULT 0x" + ([int]$r.HResult).ToString('X8') + ")" }   # kein -f: Titel können { } enthalten
+                    } catch { $res.Failed += "$($u.Title) ($($_.Exception.Message))" }
+                }
+            } catch { $res.Error = $_.Exception.Message }
+            $res
+        }).AddArgument($crit).AddArgument([bool]$Sync.Emit).AddArgument($kind).AddArgument([int]$(if ($null -ne $Sync.CurStep) { $Sync.CurStep } else { -1 }))
     $h = $ps.BeginInvoke()
     if (-not $h.AsyncWaitHandle.WaitOne($minutes * 60000)) {
         try { [void]$ps.BeginStop($null, $null) } catch {}
         throw "Windows Update ist nach $minutes Minuten nicht fertig geworden. Eine angefangene Installation läuft ggf. im Hintergrund weiter – später unter Einstellungen → Windows Update nachsehen."
     }
-    $out = "$(@($ps.EndInvoke($h)) | Select-Object -Last 1)"
+    $res = @($ps.EndInvoke($h)) | Where-Object { $_ -is [hashtable] } | Select-Object -Last 1
     $ps.Dispose()
-    if ($out -like 'ERR|*') { throw $out.Substring(4) }
-    if (-not $out) { throw 'Windows Update hat kein Ergebnis geliefert' }
-    $out
+    if (-not $res) { throw 'Windows Update hat kein Ergebnis geliefert' }
+    if ($res.Error) { throw "Windows Update: $($res.Error)" }
+    $lic = if ($res.Skipped) { " ($($res.Skipped) brauchen eine Lizenzbestätigung – bitte über Einstellungen → Windows Update installieren)" } else { '' }
+    if (-not $res.Total) { return "Keine installierbaren $($kind)s gefunden$lic" }
+    if ($res.Reboot) { Set-FixInfo -Reboot }
+    $okTxt = "$(@($res.Ok).Count) von $($res.Total) $($kind)s installiert" + $(if ($res.Reboot) { ' – NEUSTART nötig' } else { '' })
+    if (@($res.Failed).Count) { throw ("$okTxt. Fehlgeschlagen: " + (@($res.Failed | Select-Object -First 3) -join '; ') + $lic) }
+    "$okTxt$lic" + $(if (@($res.Ok).Count) { ': ' + ((@($res.Ok) | Select-Object -First 5) -join '; ') } else { '' })
 }
 
 # Große Datei/Ordner auf ein Datenlaufwerk umziehen: kopieren, prüfen, erst dann Original löschen.
@@ -330,13 +510,19 @@ function Move-DataItem([string]$Arg) {
     }
     if ($isDir) { cmd /c rd /s /q "`"$src`"" | Out-Null } else { Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue }
     if (Test-Path -LiteralPath $src) { throw "Kopie liegt in $dst, aber das Original wird gerade benutzt und konnte nicht (ganz) entfernt werden – Programm schließen und den Rest in $src von Hand löschen" }
-    $desk = (Get-KnownFolders | Where-Object Name -eq 'Desktop').Path
-    if ($desk -and $src.StartsWith($desk.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
-        try { $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut("$src.lnk"); $lnk.TargetPath = $dst; $lnk.Save() } catch {}
+    # Verknüpfung nur, wenn das Element auf dem Desktop lag – dort sucht man es sichtbar. Sonst keine.
+    $fromDir = Split-Path $src -Parent
+    $desks = @((Get-KnownFolders | Where-Object Name -eq 'Desktop').Path, [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory')) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') }
+    $onDesk = [bool]@($desks | Where-Object { $fromDir -ieq $_ }).Count
+    $lnkTxt = 'Keine Verknüpfung nötig.'
+    if ($onDesk) {
+        try { $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut("$src.lnk"); $lnk.TargetPath = $dst; $lnk.Save(); $lnkTxt = 'Verknüpfung auf dem Desktop, damit du es dort weiter findest.' }
+        catch { $lnkTxt = 'Verknüpfung auf dem Desktop ließ sich nicht anlegen.' }
     }
     $Sync.Freed += $a.Bytes
-    Add-Undo @{ kind = 'moved'; label = "»$($it.Name)« nach $destDir verschoben"; path = $src; name = $dst }
-    "»$($it.Name)« liegt jetzt in $dst ($(Format-Bytes $a.Bytes))"
+    Add-Undo @{ kind = 'moved'; label = "»$($it.Name)« nach $destDir verschoben"; path = $src; name = $dst; lnk = [bool]$onDesk }
+    Set-FixInfo -From $src -To $dst
+    "»$($it.Name)« von $fromDir nach $destDir verschoben ($(Format-Bytes $a.Bytes)). $lnkTxt"
 }
 
 function Undo-DataMove([string]$Orig, [string]$Now) {
@@ -345,10 +531,16 @@ function Undo-DataMove([string]$Orig, [string]$Now) {
     $it = Get-Item -LiteralPath $Now -Force
     $a = if ($it.PSIsContainer) { Get-DirStats $Now } else { [pscustomobject]@{ Bytes = [int64]$it.Length; Files = 1 } }
     if ((Get-Volume -DriveLetter $Orig.Substring(0, 1)).SizeRemaining -lt $a.Bytes + 2GB) { throw "Zu wenig Platz auf $($Orig.Substring(0, 2))" }
-    Remove-Item -LiteralPath "$Orig.lnk" -Force -ErrorAction SilentlyContinue
     if ($it.PSIsContainer) { $null = robocopy $Now $Orig /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /MT:8 /NFL /NDL /NJH /NJS /NP }
     else { $null = robocopy (Split-Path $Now) (Split-Path $Orig) $it.Name /COPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP }
     if ($LASTEXITCODE -ge 8) { throw "Zurückkopieren fehlgeschlagen (robocopy $LASTEXITCODE) – Daten liegen weiter in $Now" }
+    if (-not (Test-Path -LiteralPath $Orig)) { throw "Zurückkopieren unvollständig – Daten liegen weiter in $Now" }
+    # Verknüpfung vom Umzug (nur bei Desktop-Umzügen vorhanden) erst nach erfolgreicher Kopie entfernen; fehlt sie, ist das kein Fehler
+    $l = "$Orig.lnk"
+    if (Test-Path -LiteralPath $l) {
+        try { $t = (New-Object -ComObject WScript.Shell).CreateShortcut($l).TargetPath } catch { $t = $null }
+        if (-not $t -or $t -ieq $Now) { Remove-Item -LiteralPath $l -Force -ErrorAction SilentlyContinue }
+    }
     if ($it.PSIsContainer) { cmd /c rd /s /q "`"$Now`"" | Out-Null } else { Remove-Item -LiteralPath $Now -Force }
 }
 
@@ -408,8 +600,12 @@ function Remove-Game([string]$Arg) {
         if ($tgt -and (Test-Path -LiteralPath $tgt)) { cmd /c rd /s /q "`"$tgt`"" | Out-Null }
         cmd /c rmdir "`"$path`"" | Out-Null
     } else { cmd /c rd /s /q "`"$path`"" | Out-Null }
+    if (Test-Path -LiteralPath $path) {
+        $rest = (Get-DirStats $path).Bytes; $Sync.Freed += [math]::Max(0, $b - $rest)
+        throw "»$leaf« vom Launcher entfernt, aber $(Format-Bytes $rest) im Spielordner sind gesperrt – Programm/PC neu starten und $path von Hand löschen"
+    }
+    if ($launcher -eq 'Steam' -and (Test-Path -LiteralPath (Join-Path $lib "steamapps\appmanifest_$appId.acf"))) { throw "»$leaf«: Spielordner gelöscht, aber Steam-Eintrag ließ sich nicht entfernen – in Steam »Deinstallieren« wählen" }
     $Sync.Freed += $b
-    if (Test-Path -LiteralPath $path) { return "»$leaf« vom Launcher entfernt, einige Dateien waren gesperrt – Rest in $path nach einem Neustart löschen" }
     "»$leaf« deinstalliert ($(Format-Bytes $b) frei)"
 }
 
@@ -438,6 +634,7 @@ function Move-GameFolder([string]$Arg) {
     cmd /c rd /s /q "`"$old`"" | Out-Null
     $Sync.Freed += $a.Bytes
     Add-Undo @{ kind = 'junction'; label = "»$(Split-Path $src -Leaf)« nach $root verschoben"; path = $src; name = $dst }
+    Set-FixInfo -From $src -To $dst
     "»$(Split-Path $src -Leaf)« liegt jetzt in $dst ($(Format-Bytes $a.Bytes)), startet wie gewohnt"
 }
 

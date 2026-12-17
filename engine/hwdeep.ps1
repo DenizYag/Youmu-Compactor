@@ -131,8 +131,13 @@ function Test-DeepHardware {
         }
     }
     $dg = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard Win32_DeviceGuard -EA SilentlyContinue
-    $hvci = $dg -and @($dg.SecurityServicesRunning) -contains 2
-    if ($hvci) { Add-Row 'Speicherintegrität' 'an' 'gut' 'Sicher, kostet aber ca. 5 % FPS. Für mehr Leistung: Aufgabe »Speicherintegrität ausschalten« anhaken.' }
+    $hvciRun = $dg -and @($dg.SecurityServicesRunning) -contains 2
+    # Der Fix »hvci-off« setzt den konfigurierten Wert; die Laufzeit (SecurityServicesRunning) folgt erst nach dem Neustart.
+    $hvciCfg = Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' 'Enabled'
+    $hvciWait = $hvciRun -and $null -ne $hvciCfg -and "$hvciCfg" -eq '0'
+    $hvci = $hvciRun -and -not $hvciWait
+    if ($hvciWait) { Add-Row 'Speicherintegrität' 'aus (nach Neustart)' 'gut' 'Ist schon ausgeschaltet, läuft aber bis zum nächsten Neustart weiter. PC neu starten.' }
+    elseif ($hvci) { Add-Row 'Speicherintegrität' 'an' 'gut' 'Sicher, kostet aber ca. 5 % FPS. Für mehr Leistung: Aufgabe »Speicherintegrität ausschalten« anhaken.' }
     else { Add-Row 'Speicherintegrität' 'aus' 'gut' 'Maximale Spieleleistung. Dafür nur Programme aus sicheren Quellen installieren.' }
     $Sync.Data.BiosRows = $rows
     $nOpt = @($rows | Where-Object { ($_ -split '\|')[2] -eq 'optimal' }).Count
@@ -147,4 +152,8 @@ function Test-DeepHardware {
     }
 
     # --- Speicherintegrität (HVCI): Sicherheit gegen Spieleleistung
+    if ($hvciWait) {
+        Add-Finding performance hvci 'Speicherintegrität: ausgeschaltet, wartet auf Neustart' 'info' 'Eingestellt: aus. Läuft noch: an (bis zum Neustart).' 'Die Änderung ist gespeichert und wirkt nach dem nächsten Neustart.' @(New-Fix 'hvci-off' 'Speicherintegrität ausschalten (Neustart nötig)' -Admin -Risk medium)
+        $Sync.Findings[$Sync.Findings.Count - 1].pending = $true
+    }
     if ($hvci) { Add-Finding performance hvci 'Speicherintegrität kostet Spieleleistung' 'low' '' 'Windows-Schutzfunktion, die Treiber überwacht. Kostet in Spielen etwa 5 % FPS. Ausschalten nur, wenn du keine fragwürdigen Programme/Cheats/Cracks installierst.' @(New-Fix 'hvci-off' 'Speicherintegrität ausschalten (Neustart nötig)' -Admin -Risk medium) }}

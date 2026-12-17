@@ -712,7 +712,7 @@ function Test-Network {
 }
 
 # ================================================================ PROGRAMME & TREIBER
-$script:Bloat = 'McAfee|Norton|Avast|AVG |Avira|WildTangent|CCleaner|Driver Booster|DriverPack|Driver Easy|DriverMax|IObit|Advanced SystemCare|PC Optimizer|Reimage|Restoro|Segurazo|ByteFence|Candy Crush|Booking\.com|Toolbar|Conduit|Babylon|Glary|Wise Care|Auslogics|WinOptimizer|Razer Cortex|Slimware|PC Cleaner|Opera Browser Assistant|Wondershare Helper|Hotspot Shield|Web Companion|Search Protect|MyPC Backup|Segurazo|OneLaunch|Wave Browser|Shift Browser|PDFsam|Bonjour'
+$script:Bloat = 'McAfee|Norton|Avast|AVG |Avira|WildTangent|CCleaner|Driver Booster|DriverPack|Driver Easy|DriverMax|IObit|Advanced SystemCare|PC Optimizer|Reimage|Restoro|Segurazo|ByteFence|Candy Crush|Booking\.com|Toolbar|Conduit|Babylon|Glary|Wise Care|Auslogics|WinOptimizer|Razer Cortex|Slimware|PC Cleaner|Opera Browser Assistant|Wondershare Helper|Hotspot Shield|Web Companion|Search Protect|MyPC Backup|Segurazo|OneLaunch|Wave Browser|Shift Browser|PDFsam'   # Bonjour nicht: braucht Apple-Gerätesupport (iPhone-Sync, AirPrint)
 
 function Get-InstalledPrograms {
     $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
@@ -875,14 +875,75 @@ function New-StepWorker {
     @{ Runspace = $rs }
 }
 
-# Schritt im Arbeits-Runspace ausführen. Ergebnis @{ TimedOut; Error }. Bei Zeitüberschreitung wird der Runspace
-# aufgegeben und nicht abgewartet (ein hängender Systemaufruf lässt sich oft nicht sauber stoppen).
-function Invoke-StepWorker($W, [scriptblock]$Step, [int]$Seconds) {
+# Momentaufnahme der Aktivität: eigener Prozess (nur CPU), seine im Schritt gestarteten Unterprozesse (CPU + I/O)
+# und auf Wunsch die Windows-Wartung (wuauserv-svchost, TiWorker, TrustedInstaller, MoUsoCoreWorker).
+# Ergebnis: Tabelle PID -> [double] Aktivitätswert (CPU in ms + I/O in KB); eigener Prozess unter Schlüssel 'own'.
+function Get-StepActivity([datetime]$Since, [int[]]$ExtraPids, [switch]$Servicing) {
+    $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, KernelModeTime, UserModeTime, ReadTransferCount, WriteTransferCount, OtherTransferCount, CreationDate -OperationTimeoutSec 8 -ErrorAction Stop)
+    $kids = @{}
+    foreach ($p in $all) { $pp = [int]$p.ParentProcessId; if (-not $kids.ContainsKey($pp)) { $kids[$pp] = New-Object System.Collections.ArrayList }; [void]$kids[$pp].Add($p) }
+    $snap = @{}
+    $q = New-Object System.Collections.Queue; $q.Enqueue([int]$PID); $seen = @{ [int]$PID = $true }
+    while ($q.Count) {
+        $id = $q.Dequeue()
+        if (-not $kids.ContainsKey($id)) { continue }
+        foreach ($c in $kids[$id]) {
+            $cid = [int]$c.ProcessId
+            if ($seen.ContainsKey($cid) -or ($c.CreationDate -and $c.CreationDate -lt $Since.AddSeconds(-2))) { continue }
+            $seen[$cid] = $true; $q.Enqueue($cid)
+            $snap["$cid"] = ([double]$c.KernelModeTime + [double]$c.UserModeTime) / 10000 + ([double]$c.ReadTransferCount + [double]$c.WriteTransferCount + [double]$c.OtherTransferCount) / 1024
+        }
+    }
+    foreach ($p in $all) {
+        $isSvc = $Servicing -and ($p.Name -in 'TiWorker.exe', 'TrustedInstaller.exe', 'MoUsoCoreWorker.exe', 'msiexec.exe' -or @($ExtraPids) -contains [int]$p.ProcessId)
+        if ($isSvc) { $snap["$([int]$p.ProcessId)"] = ([double]$p.KernelModeTime + [double]$p.UserModeTime) / 10000 + ([double]$p.ReadTransferCount + [double]$p.WriteTransferCount + [double]$p.OtherTransferCount) / 1024 }
+        if ([int]$p.ProcessId -eq $PID) { $snap['own'] = ([double]$p.KernelModeTime + [double]$p.UserModeTime) / 10000 }
+    }
+    $snap
+}
+
+# Schritt im Arbeits-Runspace ausführen. Ergebnis @{ TimedOut; Skipped ('user'|'idle'|$null); IdleSec; Error }.
+# Bei Zeitüberschreitung, Überspringen (Datei skip.flag mit Schrittindex) oder Leerlauf (keine CPU/I/O-Aktivität
+# über -IdleSec) wird der Runspace aufgegeben und nicht abgewartet (ein hängender Systemaufruf lässt sich oft nicht sauber stoppen).
+function Invoke-StepWorker($W, [scriptblock]$Step, [int]$Seconds, [int]$Index = -1, [int]$IdleSec = 0, [switch]$Servicing) {
     $ps = [PowerShell]::Create(); $ps.Runspace = $W.Runspace
     [void]$ps.AddScript('param($s) try { $null = & ([scriptblock]::Create($s)) } catch { "ERR|$($_.Exception.Message)`n$($_.InvocationInfo.PositionMessage)" }').AddArgument($Step.ToString())
     $t0 = Get-Date
+    $flag = if ($Sync.Root) { Join-Path $Sync.Root 'skip.flag' } else { $null }
+    $svcPids = @()
+    if ($Servicing) { try { $svcPids = @(Get-CimInstance Win32_Service -Filter "Name='wuauserv' OR Name='UsoSvc' OR Name='BITS'" -OperationTimeoutSec 8 -ErrorAction Stop | Where-Object { $_.ProcessId } | ForEach-Object { [int]$_.ProcessId }) } catch {} }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     $h = $ps.BeginInvoke()
-    if (-not $h.AsyncWaitHandle.WaitOne($Seconds * 1000)) {
+    $why = $null; $lastAct = 0.0; $prev = $null; $nextPoll = 5.0; $noteMin = 0; $idle = 0.0
+    while (-not $h.AsyncWaitHandle.WaitOne(1000)) {
+        $el = $sw.Elapsed.TotalSeconds
+        if ($el -ge $Seconds) { $why = 'timeout'; break }
+        if ($flag -and [IO.File]::Exists($flag)) {
+            $c = try { [IO.File]::ReadAllText($flag).Trim() } catch { '' }
+            try { [IO.File]::Delete($flag) } catch {}
+            if ($c -eq '' -or $c -eq "$Index") { $why = 'user'; break }   # andere Zahl = veraltet, nur entfernen
+        }
+        if ($IdleSec -gt 0 -and $el -ge $nextPoll) {
+            $nextPoll = $el + 5
+            $snap = try { Get-StepActivity $t0 $svcPids -Servicing:$Servicing } catch { $null }
+            if (-not $snap) { $lastAct = $el }   # Messung nicht möglich -> nicht als Leerlauf werten
+            elseif ($prev) {
+                $act = $false
+                foreach ($k in $snap.Keys) {
+                    $d = $snap[$k] - $(if ($prev.ContainsKey($k)) { $prev[$k] } else { 0 })
+                    if (($k -eq 'own' -and $d -gt 150) -or ($k -ne 'own' -and ($d -gt 30 -or -not $prev.ContainsKey($k)))) { $act = $true; break }
+                }
+                if ($act) { $lastAct = $el }
+            }
+            if ($snap) { $prev = $snap }
+            $idle = $el - $lastAct
+            if ($idle -ge $IdleSec) { $why = 'idle'; break }
+            $m = [int][math]::Floor($idle / 60)
+            if ($m -lt 1) { $noteMin = 0 }
+            elseif ($m -gt $noteMin) { $noteMin = $m; Send-StepNote ("Keine Aktivität seit {0} min – wird nach {1} min übersprungen" -f $m, [int][math]::Ceiling($IdleSec / 60)) }
+        }
+    }
+    if ($why) {
         try { [void]$ps.BeginStop($null, $null) } catch {}
         # Unterprozesse dieses Schritts (dism, winget, Installer …) mitbeenden, sonst laufen sie weiter
         try {
@@ -890,12 +951,18 @@ function Invoke-StepWorker($W, [scriptblock]$Step, [int]$Seconds) {
                 & taskkill.exe /T /F /PID $c.ProcessId 2>$null | Out-Null
             }
         } catch {}
-        return @{ TimedOut = $true; Error = $null }
+        return @{ TimedOut = ($why -eq 'timeout'); Skipped = $(if ($why -ne 'timeout') { $why } else { $null }); IdleSec = [int]$idle; Error = $null }
     }
     $err = $null
     try { $err = (@($ps.EndInvoke($h)) | Where-Object { "$_" -like 'ERR|*' } | ForEach-Object { "$_".Substring(4) }) -join "`n" } catch { $err = $_.Exception.Message }
     $ps.Dispose()
-    @{ TimedOut = $false; Error = $(if ($err) { $err } else { $null }) }
+    @{ TimedOut = $false; Skipped = $null; IdleSec = 0; Error = $(if ($err) { $err } else { $null }) }
+}
+
+# Grund für einen übersprungenen Schritt (für @E und Ergebnisse)
+function Get-SkipReason($R) {
+    if ($R.Skipped -eq 'user') { return 'Vom Nutzer übersprungen' }
+    'Keine Aktivität seit {0} min – übersprungen' -f [int][math]::Max(1, [math]::Round($R.IdleSec / 60))
 }
 
 function Invoke-FullScan {
@@ -949,24 +1016,32 @@ function Invoke-FullScan {
         $name = $steps[$i][0]; $short = $name.Split('>')[-1]
         $limit = if ($script:StepLimits.ContainsKey($short)) { $script:StepLimits[$short] } else { 90 }
         $Sync.Progress = [int]($i / $steps.Count * 100)
-        Send-EngineLine "@S|$i|$limit"
-        $sw = [Diagnostics.Stopwatch]::StartNew(); $st = 'ok'
+        $Sync.CurStep = $i
+        Send-EngineLine "@S|$i|$limit|0"
+        $sw = [Diagnostics.Stopwatch]::StartNew(); $st = 'ok'; $why = ''
         if (-not $worker) { try { $worker = New-StepWorker } catch { Write-PcLog "Arbeits-Runspace: $($_.Exception.Message)" } }
         if ($worker) {
-            $r = Invoke-StepWorker $worker $steps[$i][1] $limit
-            if ($r.TimedOut) {
-                $st = 'timeout'; $worker = $null
+            # Leerlauf-Erkennung: Update-/Treiberprüfungen warten auf Windows Update → längere Grenze, Wartungsprozesse mitzählen
+            $wu = $short -in 'Leistung & Updates', 'Treiber', 'Updates', 'Systemdateien'
+            $r = Invoke-StepWorker $worker $steps[$i][1] $limit -Index $i -IdleSec $(if ($wu) { 300 } else { 180 }) -Servicing:$wu
+            if ($r.Skipped) {
+                $st = 'skip'; $worker = $null; $why = Get-SkipReason $r
+                Add-Finding stability "skip-$i" "Prüfung »$short« übersprungen" 'info' "$why. Der Rest des Scans lief normal weiter."
+                Write-PcLog "${short}: $why"
+            } elseif ($r.TimedOut) {
+                $st = 'timeout'; $worker = $null; $why = "Zeitlimit $limit s überschritten"
                 Add-Finding stability "timeout-$i" "Prüfung »$short« abgebrochen (Zeitlimit $limit s)" 'info' 'Ein Windows-Befehl hat nicht rechtzeitig geantwortet. Diese Prüfung wurde übersprungen, der Rest des Scans lief normal weiter. Meist hilft ein Neustart des PCs.'
                 Write-PcLog "${short}: nach $limit s abgebrochen – Windows hat nicht geantwortet"
             } elseif ($r.Error) {
-                $st = 'err'; Add-Finding stability "err-$i" "Prüfung »$short« fehlgeschlagen" 'info' $r.Error
+                $st = 'err'; $why = Format-Reason $r.Error; Add-Finding stability "err-$i" "Prüfung »$short« fehlgeschlagen" 'info' $r.Error
             }
         } else {
-            try { & $steps[$i][1] } catch { $st = 'err'; Add-Finding stability "err-$i" "Prüfung »$short« fehlgeschlagen" 'info' "$($_.Exception.Message)`n$($_.InvocationInfo.PositionMessage)" }
+            try { & $steps[$i][1] } catch { $st = 'err'; $why = Format-Reason $_.Exception.Message; Add-Finding stability "err-$i" "Prüfung »$short« fehlgeschlagen" 'info' "$($_.Exception.Message)`n$($_.InvocationInfo.PositionMessage)" }
         }
-        Send-EngineLine ("@E|{0}|{1}|{2}" -f $i, [int]$sw.Elapsed.TotalMilliseconds, $st)
+        Send-EngineLine ("@E|{0}|{1}|{2}|{3}" -f $i, [int]$sw.Elapsed.TotalMilliseconds, $st, (Format-Reason $why))
         Write-PcLog ('{0} – {1:N1} s' -f $short, $sw.Elapsed.TotalSeconds)
     }
+    $Sync.CurStep = -1
     if ($worker) { try { $worker.Runspace.Dispose() } catch {} }
     try { Set-SimpleView } catch { Write-PcLog "Klartext-Schicht: $($_.Exception.Message)" }
     $scores = Get-Scores

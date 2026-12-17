@@ -18,11 +18,15 @@ public partial class MainForm
     void YoumuAfterScan()
     {
         int n = tasks.Count(t => t.WillRun), manual = tasks.Count(t => t.Kind == "manual");
+        long free = tasks.Where(t => t.WillRun).Sum(t => t.Bytes);
         var s = $"Note {overall} – {Grade(overall)}";
         if (n > 0) s += $" {n} Sachen kann ich erledigen.";
+        if (free >= 1L << 30) s += $" Wow, {Theme.Fmt(free)} kann ich freimachen!";
         if (manual > 0) s += $" {manual} musst du selbst machen.";
         if (n == 0 && manual == 0) s += " Nichts zu tun.";
-        youmu.Say(s, overall >= 80 ? Mascot.Mood.Happy : overall < 55 ? Mascot.Mood.Worried : Mascot.Mood.Normal);
+        // staunen bei großen Funden (viel Platz oder viele Aufgaben), sonst nach Note
+        bool big = free >= 5L << 30 || n >= 15;
+        youmu.Say(s, overall < 55 ? Mascot.Mood.Worried : big ? Mascot.Mood.Surprised : overall >= 80 ? Mascot.Mood.Happy : Mascot.Mood.Normal);
     }
 
     void YoumuPage(string key)
@@ -33,7 +37,11 @@ public partial class MainForm
         {
             case "overview": if (findings.Count == 0) youmu.Say("Hi! Starte einen Scan, dann bewerte ich deinen PC."); else YoumuAfterScan(); break;
             case "scan": youmu.Say(scanView.Steps.Count == 0 ? "Gerade läuft kein Scan." : "Das war mein letzter Durchlauf."); break;
-            case "results": youmu.Say(YoumuBiosHint() ?? (n > 0 ? $"{n} Aufgaben bereit. Haken weg = bleibt." : "Keine offenen Aufgaben.")); break;
+            case "results":
+                var bios = YoumuBiosHint();
+                if (bios != null) youmu.Say(bios, Mascot.Mood.Sly);
+                else youmu.Say(n > 0 ? $"{n} Aufgaben bereit. Haken weg = bleibt." : "Keine offenen Aufgaben.", n >= 15 ? Mascot.Mood.Surprised : n == 0 ? Mascot.Mood.Happy : Mascot.Mood.Normal);
+                break;
             case "sensors": youmu.Say("Live-Werte. Über 85 °C wird's heiß."); break;
             case "undo": youmu.Say("Hier nehme ich Änderungen zurück."); break;
             case "log": youmu.Say("Mein Protokoll – für Neugierige."); break;
@@ -77,10 +85,11 @@ public partial class MainForm
                 return (left <= 1 ? "Nur noch ein Schritt!" : $"Fast fertig – nur noch {left} Schritte.", Mascot.Mood.Happy);
             case 2:
                 var tips = Mascot.Tips;
-                return ("Tipp: " + tips[n / 4 % tips.Length], Mascot.Mood.Normal);
+                return ("Tipp: " + tips[n / 4 % tips.Length], Mascot.Mood.Sly);
             default:
                 if (cur != null && ScanView.Slow(cur)) return ("Das hier dauert etwas – jeder Schritt hat ein Zeitlimit, hängen bleibe ich nicht.", Mascot.Mood.Worried);
                 if (err > 0) return (err == 1 ? "Ein Schritt hat nicht geklappt – ich mache trotzdem weiter." : $"{err} Schritte hatten Probleme – der Rest läuft weiter.", Mascot.Mood.Worried);
+                if (scan && steps.Count >= 30 && pct > 0.3 && n / 4 % 3 == 0) return ($"Oh, {steps.Count} Prüfungen – ich schau mir wirklich alles an!", Mascot.Mood.Surprised);
                 return (scan ? "Du kannst nebenbei weiterarbeiten, ich störe nicht." : "Alles, was ich ändere, lässt sich unter »Rückgängig« zurückholen.", Mascot.Mood.Busy);
         }
     }

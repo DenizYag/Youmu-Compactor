@@ -95,48 +95,76 @@ static class FileIcons
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
 }
 
-/// Logo: facettierter Kristall in Jade/Silber mit einer Kirschblüte davor.
+/// Logo: leuchtender Jade-Kristall, den zwei Kirschblüten-Pfeile zusammendrücken (»Compactor«), auf nachtblauer
+/// Kachel mit Neon-Rahmen. Kleine Größen (16–20 px) zeigen nur Kristall und Rahmen, damit es klar lesbar bleibt.
 static class IconArt
 {
+    static readonly Color Jade = Color.FromArgb(70, 245, 205), JadeHi = Color.FromArgb(225, 255, 248), JadeLo = Color.FromArgb(0, 150, 140);
+    static readonly Color Pink = Color.FromArgb(255, 95, 175);
+
     public static void Draw(Graphics g, RectangleF r, bool background)
     {
         g.SmoothingMode = SmoothingMode.AntiAlias; g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         float s = Math.Min(r.Width, r.Height), x0 = r.X, y0 = r.Y;
         PointF P(float fx, float fy) => new(x0 + fx * s, y0 + fy * s);
+        bool tiny = s < 24, arrows = s >= 24;
         if (background)
         {
-            using var bg = Theme.Round(new RectangleF(x0, y0, s, s), s * 0.24f);
-            using (var b = new LinearGradientBrush(new RectangleF(x0, y0, s, s), Color.FromArgb(30, 38, 76), Color.FromArgb(9, 11, 24), 90f)) g.FillPath(b, bg);
-            if (s >= 32) { using var lg = new LinearGradientBrush(new RectangleF(x0, y0, s, s), Theme.A(Theme.Cyan, 170), Theme.A(Theme.Magenta, 170), 45f); using var bp = new Pen(lg, Math.Max(1f, s * 0.02f)); g.DrawPath(bp, bg); }
+            float bw = tiny ? 1f : Math.Max(1.5f, s * 0.05f);
+            var tile = new RectangleF(x0 + bw / 2, y0 + bw / 2, s - bw, s - bw);
+            using var bg = Theme.Round(tile, s * 0.22f);
+            using (var b = new LinearGradientBrush(new RectangleF(x0, y0, s, s), Color.FromArgb(22, 26, 58), Color.FromArgb(5, 6, 16), 90f)) g.FillPath(b, bg);
+            // Neon-Rahmen (groß mit weichem Schein nach innen)
+            if (s >= 48)
+                for (int i = 3; i >= 1; i--)
+                {
+                    using var gp = new Pen(Color.FromArgb(28, Jade), bw + i * s * 0.025f);
+                    g.DrawPath(gp, bg);
+                }
+            using var lg = new LinearGradientBrush(new RectangleF(x0, y0, s, s), Jade, Pink, 45f);
+            using var bp = new Pen(lg, bw);
+            g.DrawPath(bp, bg);
         }
-        float k = background ? 0.8f : 1f, o = (1 - k) / 2;
-        PointF Q(float fx, float fy) => P(o + fx * k, o + fy * k);
-        // Kristall: Raute mit Facetten
-        var top = Q(0.5f, 0.06f); var left = Q(0.2f, 0.42f); var right = Q(0.8f, 0.42f); var bot = Q(0.5f, 0.95f); var mid = Q(0.5f, 0.42f);
-        var facets = new (PointF[] pts, int a)[]
+        // Kristall: langes Sechseck-Prisma mit Spitze oben und unten
+        float cw = tiny ? 0.42f : arrows ? 0.34f : 0.38f, ch = tiny ? 0.72f : 0.66f;
+        float cx = 0.5f, top = 0.5f - ch / 2, bot = 0.5f + ch / 2;
+        var t = P(cx, top); var b2 = P(cx, bot);
+        var lu = P(cx - cw / 2, top + ch * 0.3f); var ll = P(cx - cw / 2, top + ch * 0.7f);
+        var ru = P(cx + cw / 2, top + ch * 0.3f); var rl = P(cx + cw / 2, top + ch * 0.7f);
+        var c = P(cx, 0.5f);
+        var outline = new[] { t, ru, rl, b2, ll, lu };
+        if (s >= 32) // Schein hinter dem Kristall
         {
-            (new[] { top, left, mid }, 255), (new[] { top, mid, right }, 200),
-            (new[] { left, bot, mid }, 170), (new[] { mid, bot, right }, 130),
-        };
-        foreach (var (pts, a) in facets)
-        {
-            using var fb = new LinearGradientBrush(Q(0, 0), Q(1, 1), Color.FromArgb(a, 220, 250, 240), Color.FromArgb(a, 90, 210, 175));
-            g.FillPolygon(fb, pts);
+            using var gp = new GraphicsPath(); gp.AddEllipse(P(0.14f, 0.14f).X, P(0.14f, 0.14f).Y, s * 0.72f, s * 0.72f);
+            using var pb = new PathGradientBrush(gp) { CenterColor = Color.FromArgb(90, Jade), SurroundColors = new[] { Color.FromArgb(0, Jade) } };
+            g.FillPath(pb, gp);
         }
-        if (s >= 24) using (var ep = new Pen(Color.FromArgb(200, 255, 255, 255), Math.Max(1f, s * 0.015f)) { LineJoin = LineJoin.Round }) { g.DrawPolygon(ep, new[] { top, right, bot, left }); g.DrawLine(ep, left, right); g.DrawLine(ep, top, mid); }
-        // Kirschblüte unten rechts
-        if (s >= 24)
+        using (var fb = new LinearGradientBrush(t, b2, JadeHi, JadeLo)) g.FillPolygon(fb, outline);
+        // Facetten: links hell, rechts dunkler
+        using (var lf = new SolidBrush(Color.FromArgb(110, 255, 255, 255))) g.FillPolygon(lf, new[] { t, lu, ll, c });
+        using (var rf = new SolidBrush(Color.FromArgb(70, 0, 40, 60))) g.FillPolygon(rf, new[] { ru, rl, b2, c });
+        using (var ep = new Pen(Color.FromArgb(tiny ? 200 : 235, 255, 255, 255), tiny ? 1f : Math.Max(1f, s * 0.022f)) { LineJoin = LineJoin.Round })
         {
-            var fc = Q(0.72f, 0.74f); float pr = s * 0.11f * k;
-            using var pb = new SolidBrush(Theme.Magenta); using var pl = new SolidBrush(Color.FromArgb(255, 220, 234));
-            for (int i = 0; i < 5; i++)
+            g.DrawPolygon(ep, outline);
+            if (!tiny) { g.DrawLine(ep, t, c); g.DrawLine(ep, c, b2); g.DrawLine(ep, lu, c); g.DrawLine(ep, ru, c); }
+        }
+        // Kompressor-Pfeile: zwei Kirschblüten-Keile drücken von links und rechts auf den Kristall
+        if (arrows)
+        {
+            float ay = 0.5f, ah = 0.2f, aw = 0.13f, gap = cw / 2 + 0.05f;
+            using var ab = new SolidBrush(Pink);
+            using var ap = new Pen(Color.FromArgb(255, 210, 230), Math.Max(1f, s * 0.012f)) { LineJoin = LineJoin.Round };
+            foreach (int dir in new[] { -1, 1 })
             {
-                double a = Math.PI * 2 * i / 5 - Math.PI / 2;
-                float px = fc.X + (float)Math.Cos(a) * pr * 0.85f, py = fc.Y + (float)Math.Sin(a) * pr * 0.85f;
-                g.FillEllipse(pb, px - pr * 0.6f, py - pr * 0.6f, pr * 1.2f, pr * 1.2f);
-                g.FillEllipse(pl, px - pr * 0.28f, py - pr * 0.28f, pr * 0.56f, pr * 0.56f);
+                float tip = cx + dir * gap, back = tip + dir * aw;
+                var tri = new[] { P(tip, ay), P(back, ay - ah / 2), P(back, ay + ah / 2) };
+                g.FillPolygon(ab, tri);
+                if (s >= 48) g.DrawPolygon(ap, tri);
+                // Schaft
+                float sh = ah * 0.34f, end = back + dir * aw * 0.7f;
+                var shaft = new RectangleF(Math.Min(back, end) * s + x0, (ay - sh / 2) * s + y0, Math.Abs(end - back) * s, sh * s);
+                g.FillRectangle(ab, shaft);
             }
-            using var cb = new SolidBrush(Theme.Amber); g.FillEllipse(cb, fc.X - pr * 0.3f, fc.Y - pr * 0.3f, pr * 0.6f, pr * 0.6f);
         }
     }
     public static Bitmap Render(int size, bool background = true)

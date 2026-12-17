@@ -351,7 +351,7 @@ class NeonDialog : Form
                 Deco.Cluster(g, new PointF(artW * 0.15f, side.Height + 6), 70, 14, 6, rnd, 70);
                 for (int i = 0; i < 6; i++) Deco.Leaf(g, new PointF(rnd.Next(8, artW), rnd.Next(30, side.Height - 20)), 6 + rnd.Next(5), rnd.Next(360), Theme.Autumn[i % Theme.Autumn.Length], 90 + rnd.Next(60));
                 for (int i = 0; i < 6; i++) Deco.Sparkle(g, new PointF(rnd.Next(4, artW), rnd.Next(10, side.Height)), 1.5f + rnd.Next(3), i % 2 == 0 ? Theme.Cyan : Theme.Magenta, 120 + rnd.Next(100));
-                var fig = YoumuArt.Figure(Math.Min(190, side.Height - 30), true, accent);
+                var fig = YoumuArt.Figure(Math.Min(190, side.Height - 30), true, accent, false, YoumuArt.PoseFor(youmu ?? Mascot.Mood.Normal, title + " " + body));
                 if (fig != null) g.DrawImageUnscaled(fig, (artW - fig.Width) / 2 + 6, side.Height - fig.Height + YoumuArt.Pad - 4);
                 else
                 {

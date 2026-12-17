@@ -290,7 +290,42 @@ function Send-EngineLine([string]$Line) {
 
 function Set-ScanProgress([int]$Pct, [string]$Step) {
     $Sync.Progress = $Pct; $Sync.Step = $Step
-    Send-EngineLine "@P|$Pct|$Step"
+    Send-StepNote $Step
+}
+
+# Zwischenstand des laufenden Schritts: @P|i|text (i = $Sync.CurStep; außerhalb eines Schritts nichts senden)
+function Send-StepNote([string]$Text) {
+    $i = $Sync.CurStep
+    if ($null -eq $i -or [int]$i -lt 0 -or -not $Text) { return }
+    $t = ($Text -replace '\|', '/' -replace "[`r`n]+", ' ').Trim()
+    if ($t.Length -gt 120) { $t = $t.Substring(0, 117) + '…' }
+    Send-EngineLine "@P|$i|$t"
+}
+
+# Kurzer Grund für @E (≤ 120 Zeichen, ohne |)
+function Format-Reason([string]$Text) {
+    $t = (("$Text" -split "`n")[0] -replace '\|', '/' -replace '\s+', ' ').Trim()
+    if ($t.Length -gt 120) { $t = $t.Substring(0, 117) + '…' }
+    $t
+}
+
+# Suchlink für Hersteller-Updates – nur Programmname und Version, keine persönlichen Daten
+function Get-UpdateSearchUrl([string]$Name, [string]$Version) {
+    'https://www.bing.com/search?q=' + [Uri]::EscapeDataString(("$Name $Version update download" -replace '\s+', ' ').Trim())
+}
+
+# Fix-Ids, die erst nach einem Neustart wirken, in pending.json vermerken (boot = letzter Systemstart)
+function Add-PendingReboot([string[]]$Ids) {
+    if (-not $Ids -or -not $Sync.Root) { return }
+    $f = Join-Path $Sync.Root 'pending.json'
+    $boot = try { (Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime -OperationTimeoutSec 10 -ErrorAction Stop).LastBootUpTime.ToString('yyyy-MM-ddTHH:mm:ss') } catch { '' }
+    $old = @()
+    try {
+        $j = [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ("$($j.boot)" -eq $boot) { $old = @($j.ids | ForEach-Object { [string]$_ }) }
+    } catch {}
+    $all = @(@($old) + @($Ids) | Where-Object { $_ } | Select-Object -Unique)
+    [IO.File]::WriteAllText($f, (ConvertTo-Json -InputObject ([ordered]@{ boot = $boot; ids = $all }) -Depth 3), (New-Object Text.UTF8Encoding $false))
 }
 
 function Write-PcLog([string]$Msg) {

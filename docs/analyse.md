@@ -148,3 +148,42 @@ Die Analyse lief über App (`app/*.cs`) und Engine (`engine/*.ps1`), mit zwei Su
 - [x] **Blätter realistischer und hinter dem Inhalt:** Ahorn/Buche/Eiche mit Adern, drei Tiefen, Böen; das Overlay spart Karten und Text über eine PrintWindow-Maske aus.
 - [x] **Knopf „Vollständiger Scan“** ragte rechts hinaus: Knöpfe verkleinern die Schrift jetzt bis zur Passform.
 - Test: zwei komplette Scans ohne Admin in der App (je ca. 1:30 min, kein Hänger), Zeitlimit-Test (Schritt nach 3 s abgebrochen, Scan läuft weiter).
+
+## Runde 4 (17.12.2026): Admin-Lauf – Zeit, Fehler, Deinstallieren, Posen
+
+Anlass: Ein echter Admin-Lauf dauerte 38 min, angekündigt waren 3 min. Dazu kamen 17 Detailfunde.
+
+- [x] **Kategoriekopf:** Die Zahl hat mehr Abstand und dieselbe Neonfarbe wie der Name.
+- [x] **Drei neue Chibi-Posen** aus Bildern des Nutzers (staunen, verschmitzt, fröhlich). Die Schrift ist nur durch Freistellen entfernt, die Bilder sind gitignored und per Condition eingebettet.
+  - Die Pose folgt Stimmung und Text: große Funde → staunen, Tipps → verschmitzt, Erfolg → fröhlich (`YoumuArt.PoseFor`/`AvatarFor`, neue Moods `Surprised`, `Sly`).
+- [x] **Stilles Deinstallieren:** zuerst QuietUninstallString, sonst Schalter je Installer-Typ (MSI, Inno, NSIS per exe-Kennung, Burn, Squirrel, InstallShield), zuletzt winget `--silent`.
+  - Danach werden Exit-Code, Kindprozesse, Uninstall-Eintrag und exe geprüft. Ist noch etwas da, gibt es einen Fehler statt „erledigt“ (Google Play Games).
+- [x] **Schutzliste** (`Get-ProtectReason`): Laufzeiten, Treiber- und Hersteller-Tools, Apple-Dienste, JDK, Git usw. werden nie zum Löschen vorgeschlagen.
+  - Was zum Deinstallieren vorgeschlagen wird, fehlt in den Updates und in „Alle aktualisieren“ (`RemoveSuggest`).
+- [x] **Taskleiste** zeigt den Fortschritt (ITaskbarList3): normal, gelb bei Verzögerung, Fehler oder Überspringen, rot beim Abbruch.
+- [x] **Update-Erklärung:** Die neue Version ersetzt die alte, Daten bleiben erhalten. Bei JDK, Python und .NET bleibt die alte Version daneben stehen.
+- [x] **Umzug:** Verknüpfung nur bei Quelle Desktop. Der Vorschlag nennt Von, Nach und Grund, der Bericht ebenso. Undo funktioniert mit und ohne .lnk.
+  - Ursache für die Desktop-Verknüpfungen: Der Speicher-Plan suchte bei knappem C: große Dateien im ganzen Profil. Desktop-Elemente, die in den letzten 30 Tagen geändert wurden, sind jetzt ausgenommen.
+- [x] **Neues App-Icon:** Im Repo ein Neon-Kristall mit Pfeilen; mit Nutzerbild das Gesicht groß mit Neon-Ring. Wird für Fenster und Taskleiste gesetzt.
+- [x] **Zeitschätzung beim Umsetzen:** Startwerte je Fix-Art (winget 45 s je Paket, Windows Update 10 min, SFC/DISM 15 min …), dazu `expectMs` der Engine in `@S`.
+  - Gemessene Dauern werden gelernt (timings.json). Restzeit und Prozent laufen gewichtet nach Dauer und passen sich an echt/erwartet an; 100 % erst am Ende. Die Gesamtdauer steht vor dem Start im Bestätigungsdialog.
+- [x] **Update-Fehler mit Grund:** winget-Codes werden in Klartext übersetzt; jedes Paket bei „Alle aktualisieren“ einzeln.
+  - Das „!“ ist richtig eingerückt, der Grund steht in einer zweiten Zeile. Neuer Bericht (`ReportDialog`, auch als `reports\umsetzen-*.txt`) mit „Lösung suchen“ (Bing-Suchlink).
+- [x] **Sprechblasen** wachsen mit, brechen um und kürzen notfalls mit „…“ (oben rechts und unten links). In der Fortschrittszeile ist Platz für Balken und Zeit reserviert, lange Namen enden mit „…“.
+- [x] **Treiberanalyse:** echte Geräte (Grafik, Netzwerk, Audio, Chipsatz …) mit Version und Datum.
+  - Veraltet (älter als 12 Monate, GPU 6) → Fund je Hersteller mit Herstellerseite bzw. Suchlink, Installation über Windows Update.
+- [x] **Wieder gemeldete Punkte:**
+  - Widgets: Windows 26H2 löscht die Richtlinie `Dsh\AllowNewsAndInterests` wieder. Prüfung und Fix nutzen jetzt `TaskbarDa`.
+  - Speicherintegrität: Die Prüfung las den Laufzeitwert. Jetzt zählt auch der eingestellte Wert, und `pending.json` führt den Punkt als „Wartet auf Neustart“.
+  - Registry-Fixes lesen den Wert nach dem Schreiben zurück.
+- [x] **Überspringen und Leerlauf:** Knopf „Überspringen“ (`skip.flag`). Die Engine erkennt selbst „keine Aktivität“ (CPU/IO des Prozessbaums, bei Windows Update auch der Systemdienste), Grenze 180–300 s, und überspringt mit Meldung. `@P`-Zwischenstände.
+- [x] **Prozent und Blasen:** Die Blase oben rechts zeigt den aktuellen Punkt. Die Blase unten links meldet alle 10 s den Stand („Punkt 12 von 40 · Windows Update läuft seit 4 min – normal bis etwa 15 min“).
+- Protokoll Engine → App: `@S|i|limit|expectMs`, `@E|i|ms|st|grund` (st: ok, err, timeout, skip, reboot), `@P|i|text`; fixresults mit `reboot`, `url`, `from`, `to`, `skipped`, `packages`.
+- Review-Korrekturen: vertauschte Tupel in `BeginFix`, `@P` übersprungener Schritte ignoriert, keine Leerlauf-Erkennung bei Virenscan und Wiederherstellungspunkt, Formatfehler bei Update-Titeln mit `{}`, falscher Alarm „Deinstaller fehlt“.
+- Test: Scan ohne Admin in 1:09 min ohne Hänger; Screenshots per PrintWindow geprüft (Scan, Übersicht, Aufgaben, Bericht).
+  - Engine-Tests im Scratch-Ordner: Überspringen, Leerlauf, Deinstaller-Warten, pending.json, winget-Gründe.
+  - Umsetzen mit Admin wurde nicht automatisch getestet (Prüfliste an den Nutzer).
+- Offen:
+  - Die App zeigt das Feld `packages` noch nicht einzeln an; die Gründe stehen in der Meldung.
+  - Ein übersprungenes Windows Update kann im Hintergrund weiterlaufen.
+  - Ein übersprungener Umzug kann eine Teilkopie am Ziel lassen; das Original bleibt erhalten.

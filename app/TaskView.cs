@@ -77,14 +77,14 @@ class TaskList : PaintedControl
         ["windows"] = ("", Theme.Silver), ["hardware"] = ("", Theme.Lime),
     };
     public static (string Glyph, Color C) Look(string cat) => CatLook.TryGetValue(cat ?? "", out var v) ? v : ("", Theme.Mute);
-    static string KindTag(string kind) => kind switch { "auto" => "automatisch", "plan" => "umräumen", "ask" => "deine Entscheidung", "manual" => "selbst erledigen", _ => "" };
+    static string KindTag(string kind) => kind switch { "auto" => "automatisch", "plan" => "umräumen", "ask" => "deine Entscheidung", "manual" => "selbst erledigen", "pending" => "nach Neustart", _ => "" };
 
     /// Baut die Zeilen der Aufgabenseite: je Kategorie eine Überschrift (mit »alle auswählen«), danach »Dein System« und »Behalten«.
     public static List<object> Grouped(IEnumerable<TaskItem> tasks, Func<string, string> catName, string planSub)
     {
         var rows = new List<object>();
         var all = tasks.ToList();
-        var act = all.Where(t => t.Kind is not ("report" or "kept")).ToList();
+        var act = all.Where(t => t.Kind is not ("report" or "kept" or "pending")).ToList();
         foreach (var g in act.GroupBy(t => t.Cat).OrderBy(g => { int i = Array.IndexOf(CatOrder, g.Key); return i < 0 ? 99 : i; }).ThenBy(g => g.Key))
         {
             var items = g.ToList();
@@ -100,6 +100,7 @@ class TaskList : PaintedControl
             if (items.Count == 0) return;
             rows.Add(new Section(title, sub, c, "kind:" + kind)); rows.AddRange(items);
         }
+        Fixed("pending", "WARTET AUF NEUSTART", "Schon erledigt – wirkt erst nach dem nächsten Neustart. Danach prüft der Scan es neu.", Theme.Violet);
         Fixed("report", "DEIN SYSTEM", "Ausgelesene Werte zum Nachschauen – aufklappen.", Theme.Lime);
         Fixed("kept", "BEHALTEN", "Wird nicht mehr vorgeschlagen.", Theme.Dim);
         return rows;
@@ -141,9 +142,14 @@ class TaskList : PaintedControl
             if (Show(why)) yield return ("WARUM", why, Theme.Mute, BodyF);
         }
         else if (Show(t.Why)) yield return (t.Kind == "ask" ? "WARUM" : "WAS PASSIERT", t.Why, Theme.Mute, BodyF);
+        if (t.Kind != "kept" && t.Members.Any(m => m.Pick.StartsWith("winget")) && !(t.Why ?? "").Contains("Daten bleiben"))
+            yield return ("GUT ZU WISSEN", UpdateNote, Theme.Cyan, BodyF);
         if (t.NeedsAdmin) yield return ("HINWEIS", "Braucht Adminrechte: App schließen, neu öffnen und die Windows-Abfrage mit »Ja« bestätigen.", Theme.Amber, BodyF);
         if (t.ShowTech) yield return ("TECHNISCHE DETAILS", t.Tech, Theme.Dim, TechF);
     }
+
+    /// Fund 6: Was passiert bei einem Programm-Update?
+    public const string UpdateNote = "Ein Update ersetzt die alte Version an Ort und Stelle – es bleibt keine zweite Kopie liegen. Einstellungen, Spielstände und gespeicherte Daten bleiben erhalten.";
 
     public static List<(string K, string V, string R, string Tip)> ReportRows(TaskItem t) =>
         (t.Todo ?? "").Split('\n').Select(l => l.Split('|')).Where(p => p.Length >= 3)
@@ -297,8 +303,9 @@ class TaskList : PaintedControl
                 using (var b = new SolidBrush(s.Accent)) g.FillRectangle(b, r.X + 2, r.Y + 22, 3, 14);
                 var cnt = secCount.GetValueOrDefault(s);
                 Txt.Draw(g, s.Title, SecF, new Point((int)r.X + 12, (int)r.Y + 21), s.Accent);
-                int cx = (int)r.X + 14 + TextRenderer.MeasureText(s.Title, SecF).Width;
-                Txt.Draw(g, cnt.ToString(), SecF, new Point(cx, (int)r.Y + 21), Theme.Dim);
+                // Anzahl mit Abstand und in der Neonfarbe der Kategorie (Grau war auf dem Hintergrund kaum lesbar)
+                int cx = (int)r.X + 12 + TextRenderer.MeasureText(s.Title, SecF).Width + 10;
+                Txt.Draw(g, cnt.ToString(), SecF, new Point(cx, (int)r.Y + 21), s.Accent);
                 long sbytes = s.Key.StartsWith("cat:") && secItems.TryGetValue(s, out var sit) ? sit.Sum(t => t.ActiveBytes) : 0;
                 if (sbytes > 0) Txt.Draw(g, "·  " + Theme.Fmt(sbytes), SecF, new Point(cx + TextRenderer.MeasureText(cnt.ToString(), SecF).Width + 4, (int)r.Y + 21), Theme.Cyan);
                 int st = s.Key.StartsWith("cat:") ? SecState(s) : -1;
@@ -326,7 +333,7 @@ class TaskList : PaintedControl
             if (t.Checkable) Check(g, cb, t.Checked && t.Active.Any(), hov);
             else
             {
-                var (glyph, gc) = t.Kind switch { "manual" => ("", Theme.Amber), "report" => ("", Theme.Lime), "kept" => ("", Theme.Dim), _ => ("", Theme.Dim) };
+                var (glyph, gc) = t.Kind switch { "manual" => ("", Theme.Amber), "pending" => ("\uE72C", Theme.Violet), "report" => ("", Theme.Lime), "kept" => ("", Theme.Dim), _ => ("", Theme.Dim) };
                 Txt.Draw(g, glyph, IcoF, Rectangle.Round(cb), gc, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             }
             // echtes Programm-/Ordnersymbol (im Hintergrund geladen), sonst Symbol der Kategorie
