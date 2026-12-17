@@ -64,7 +64,8 @@ function Test-OsSettings {
     Add-Finding windows winver ("{0} {1} (Build {2})" -f $os.Caption, $dv, $os.BuildNumber) 'ok'
     # Aktivierung
     try {
-        $lic = Get-CimInstance SoftwareLicensingProduct -Filter "PartialProductKey IS NOT NULL AND Name LIKE 'Windows%'" -ErrorAction Stop | Select-Object -First 1
+        # Filter auf die Windows-ApplicationID statt »Name LIKE« (gemessen 21 s → 0,1 s, gleiches Ergebnis)
+        $lic = Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL" -Property LicenseStatus -ErrorAction Stop | Select-Object -First 1
         if ($lic.LicenseStatus -ne 1) { Add-Finding windows activation 'Windows ist nicht aktiviert' 'medium' '' 'Ohne Aktivierung sind Personalisierung und manche Funktionen gesperrt.' @(New-Fix 'open:ms-settings:activation' 'Aktivierung öffnen') }
         else { Add-Finding windows activation 'Windows ist aktiviert' 'ok' }
     } catch {}
@@ -157,40 +158,111 @@ function Invoke-Undo([string[]]$Uids) {
 
 # ---------------------------------------------------------------- Sensoren
 function Test-Sensors {
+    # Vollständige Sensor-Diagnose im Scan: alles, was der Tab »Sensoren« zeigt, wird gemessen und bewertet
     if (-not ('PcOpt.Sensors' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'sensors.cs') -ReferencedAssemblies System.Core }
-    $l = [PcOpt.Sensors]::Read()
+    $l = @(); try { $l = @([PcOpt.Sensors]::Read()) } catch {}
+    $rows = New-Object System.Collections.Generic.List[string]
+    # Zeile im Format wie die BIOS-Übersicht: Name|Wert|optimal/gut/optimierbar/schlecht/info|Tipp
+    $row = { param($k, $v, $r, $tip) $rows.Add(('{0}|{1}|{2}|{3}' -f $k, $v, $r, ($tip -replace "`n", ' ¶ '))) }
+    $rate = { param([double]$v, [double]$a, [double]$b, [double]$c) if ($v -lt $a) { 'optimal' } elseif ($v -lt $b) { 'gut' } elseif ($v -lt $c) { 'optimierbar' } else { 'schlecht' } }
+
+    # ---- CPU
     $cpu = [PcOpt.Sensors]::Find($l, 'cputemp')
-    $Sync.Data.SensorSource = (@($l | ForEach-Object Source | Select-Object -Unique) -join ', ')
     if ($cpu) {
         $t = [math]::Round($cpu.Value)
+        $r = & $rate $t 60 75 85
+        & $row 'CPU-Temperatur' "$t °C" $r $(if ($r -in 'optimierbar', 'schlecht') { 'Ohne Volllast zu warm: Staub, Lüfterkurve und Wärmeleitpaste prüfen.' } else { '' })
         $sev = 'ok'; $rec = 'Im Leerlauf/Alltag gut. Für eine echte Bewertung der Kühlung den Belastungstest im Tab »Sensoren« starten.'
         if ($t -ge 85) { $sev = 'high'; $rec = 'Sehr heiß ohne Volllast. Kühler-Montage, Lüfter, Staub und Wärmeleitpaste prüfen.' }
         elseif ($t -ge 70) { $sev = 'medium'; $rec = 'Recht warm. Wenn der PC gerade nichts tut: Lüfterkurve, Staub und Gehäusebelüftung prüfen.' }
         Add-Finding hardware cpu-temp ("CPU-Temperatur: {0} °C" -f $t) $sev ("Quelle: {0} ({1})`nMax. seit Start der Messung: {2:N0} °C" -f $cpu.Source, $cpu.Label, $cpu.Max) $rec
         $fan = [PcOpt.Sensors]::Find($l, 'cpufan')
         if ($fan -and $fan.Value -lt 100 -and $t -gt 60) { Add-Finding hardware cpu-fan ("CPU-Lüfter dreht kaum ({0:N0} U/min) bei {1} °C" -f $fan.Value, $t) 'high' '' 'Lüfterkabel am CPU_FAN-Anschluss prüfen, Lüfterkurve im BIOS kontrollieren.' }
-        $hot = @($l | Where-Object { $_.Kind -eq 'disktemp' -and $_.Value -ge 60 })
-        foreach ($h in $hot) { Add-Finding hardware "disk-hot-$($h.Group)" ("Laufwerk heiß: {0} °C ({1})" -f [math]::Round($h.Value), $h.Group) 'medium' '' 'Für bessere Luftzufuhr sorgen, bei M.2-SSDs Kühlkörper nutzen.' }
-        $gh = [PcOpt.Sensors]::Find($l, 'gpuhotspot')
-        if ($gh -and $gh.Value -ge 95) { Add-Finding hardware gpu-hotspot ("GPU-Hotspot {0} °C" -f [math]::Round($gh.Value)) 'medium' '' 'Hotspot über 95 °C: Wärmeleitpaste/Pads der Grafikkarte prüfen lassen.' }
     } else {
+        & $row 'CPU-Temperatur' 'nicht lesbar' 'optimierbar' 'Windows liefert für viele CPUs keine Temperatur. Core Temp oder HWiNFO64 (mit »Shared Memory Support«) starten, dann neu scannen.'
         $fx = @()
         $ct = "$env:ProgramFiles\Core Temp\Core Temp.exe"; $hw = "$env:ProgramFiles\HWiNFO64\HWiNFO64.EXE"
         if (Test-Path $hw) { $fx += New-Fix "start-app:$hw" 'HWiNFO64 starten' -Note 'In HWiNFO: Einstellungen → »Shared Memory Support« anhaken, dann »Nur Sensoren«.' }
         if (Test-Path $ct) { $fx += New-Fix "start-app:$ct" 'Core Temp starten' }
         Add-Finding hardware cpu-temp 'CPU-Temperatur nicht verfügbar' 'info' 'Windows selbst liefert für AMD-Ryzen-CPUs keine Temperatur.' 'Starte HWiNFO64 (mit »Shared Memory Support«) oder Core Temp, dann liest der Youmu Compactor die Werte mit aus – auch im Tab »Sensoren« und im Belastungstest.' $fx
     }
-    # Letzter Belastungstest aus der App
+    if ($null -ne $Sync.Data.CpuLoad) { $ld = [int]$Sync.Data.CpuLoad; & $row 'CPU-Auslastung (Leerlauf)' "$ld %" (& $rate $ld 15 40 85) $(if ($ld -ge 40) { 'Hohe Grundlast: unter Aufgaben → Autostart und Dienste aufräumen, Prozesse mit viel CPU-Zeit prüfen.' } else { '' }) }
+    $clk = [PcOpt.Sensors]::Find($l, 'cpuclock'); if ($clk) { & $row 'CPU-Takt' ('{0:N0} MHz' -f $clk.Value) 'info' '' }
+    $pw = [PcOpt.Sensors]::Find($l, 'cpupower'); if ($pw) { & $row 'CPU-Leistung' ('{0:N1} W' -f $pw.Value) 'info' '' }
+    $fan = [PcOpt.Sensors]::Find($l, 'cpufan'); if ($fan) { & $row 'CPU-Lüfter' ('{0:N0} U/min' -f $fan.Value) $(if ($fan.Value -lt 100) { 'schlecht' } else { 'gut' }) $(if ($fan.Value -lt 100) { 'Lüfter steht: Kabel am CPU_FAN-Anschluss und Lüfterkurve im BIOS prüfen.' } else { '' }) }
+
+    # ---- GPU (nvidia-smi bzw. HWiNFO)
+    $gt = $null; $gpuRows = 0
+    $smi = @("$env:windir\System32\nvidia-smi.exe", "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($smi) {
+        $o = Invoke-NativeTimeout $smi '--query-gpu=name,temperature.gpu,utilization.gpu,clocks.gr,power.draw,fan.speed,memory.used,memory.total --format=csv,noheader,nounits' 8
+        $v = @("$o".Split("`n")[0].Split(',') | ForEach-Object { $_.Trim() })
+        $num = { param($s) $d = 0.0; if ([double]::TryParse($s, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d)) { $d } else { $null } }
+        if ($v.Count -ge 8) {
+            $gpuRows = 1
+            $gt = & $num $v[1]; if ($null -ne $gt) { $gt = [math]::Round($gt) }
+            if ($null -ne $gt) { & $row "GPU-Temperatur ($($v[0]))" "$gt °C" (& $rate $gt 55 70 83) $(if ($gt -ge 70) { 'Im Leerlauf zu warm: Lüfterkurve, Staub und Gehäuse-Luftstrom prüfen.' } else { '' }) }
+            $gl = & $num $v[2]; if ($null -ne $gl) { & $row 'GPU-Auslastung' "$gl %" 'info' '' }
+            $gc = & $num $v[3]; if ($null -ne $gc) { & $row 'GPU-Takt' "$gc MHz" 'info' '' }
+            $gp = & $num $v[4]; if ($null -ne $gp) { & $row 'GPU-Leistung' ('{0:N0} W' -f $gp) 'info' '' }
+            $gf = & $num $v[5]; if ($null -ne $gf) { & $row 'GPU-Lüfter' "$gf %" $(if ($gf -eq 0 -and $gt -ge 70) { 'schlecht' } elseif ($gf -eq 0) { 'optimal' } else { 'gut' }) $(if ($gf -eq 0 -and $gt -ge 70) { 'Lüfter steht trotz Wärme: Lüfterkurve in der Grafikkarten-Software prüfen.' } elseif ($gf -eq 0) { 'Lüfter steht im Leerlauf (Zero-Fan-Modus) – normal und leise.' } else { '' }) }
+            $mu = & $num $v[6]; $mt = & $num $v[7]
+            if ($mu -and $mt) { $pc = [math]::Round($mu / $mt * 100); & $row 'Grafikspeicher (VRAM)' ('{0:N1} / {1:N0} GB ({2} %)' -f ($mu / 1024), ($mt / 1024), $pc) (& $rate $pc 50 75 92) $(if ($pc -ge 75) { 'Viel VRAM schon im Leerlauf belegt: Browser mit Hardwarebeschleunigung oder Overlays schließen.' } else { '' }) }
+        }
+    }
+    if (-not $gpuRows) {
+        $g2 = [PcOpt.Sensors]::Find($l, 'gputemp')
+        if ($g2) { $gt = [math]::Round($g2.Value); & $row 'GPU-Temperatur' "$gt °C" (& $rate $gt 55 70 83) '' }
+        else { & $row 'GPU-Sensoren' 'nicht lesbar' 'info' 'Für AMD/Intel-Grafik liest HWiNFO64 (mit »Shared Memory Support«) die Werte aus.' }
+    }
+    if ($null -ne $gt -and $gt -ge 83) { Add-Finding hardware gpu-temp ("Grafikkarte im Leerlauf {0} °C warm" -f $gt) 'medium' '' 'Lüfterkurve, Staub und Gehäuse-Luftstrom prüfen; unter Last wird es sonst schnell zu heiß.' }
+    $gh = [PcOpt.Sensors]::Find($l, 'gpuhotspot')
+    if ($gh) {
+        $h = [math]::Round($gh.Value); & $row 'GPU-Hotspot' "$h °C" (& $rate $h 75 85 95) ''
+        if ($h -ge 95) { Add-Finding hardware gpu-hotspot ("GPU-Hotspot {0} °C" -f $h) 'medium' '' 'Hotspot über 95 °C: Wärmeleitpaste/Pads der Grafikkarte prüfen lassen.' }
+    }
+
+    # ---- Arbeitsspeicher
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory, TotalVisibleMemorySize
+        $used = [math]::Round(100 - $os.FreePhysicalMemory / $os.TotalVisibleMemorySize * 100)
+        & $row 'Arbeitsspeicher belegt' ('{0} % von {1:N0} GB' -f $used, ($os.TotalVisibleMemorySize / 1MB)) (& $rate $used 60 80 92) $(if ($used -ge 80) { 'Wenig freier RAM: Programme im Hintergrund schließen oder Autostart aufräumen; bei Spielen ggf. RAM aufrüsten.' } else { '' })
+    } catch {}
+
+    # ---- Laufwerke (SMART aus »Laufwerks-Gesundheit« und Sensoren)
+    foreach ($d in @($Sync.Data.DiskTemps)) {
+        if (-not $d) { continue }
+        $ssd = $d.Media -match 'SSD'
+        $r = if ($ssd) { & $rate $d.T 50 60 70 } else { & $rate $d.T 40 48 55 }
+        & $row "Laufwerk $($d.Name)" "$($d.T) °C" $r $(if ($r -in 'optimierbar', 'schlecht') { $(if ($ssd) { 'M.2-SSD mit Kühlkörper betreiben, Luftstrom verbessern.' } else { 'Festplatte braucht Luftzug: Einbauplatz mit Lüfter wählen.' }) } else { '' })
+    }
+    foreach ($h in @($l | Where-Object { $_.Kind -eq 'disktemp' })) {
+        if ($h.Value -ge 60) { Add-Finding hardware "disk-hot-$($h.Group)" ("Laufwerk heiß: {0} °C ({1})" -f [math]::Round($h.Value), $h.Group) 'medium' '' 'Für bessere Luftzufuhr sorgen, bei M.2-SSDs Kühlkörper nutzen.' }
+        if (-not @($Sync.Data.DiskTemps).Count) { & $row "Laufwerk $($h.Group)" ('{0:N0} °C' -f $h.Value) (& $rate $h.Value 50 60 70) '' }
+    }
+    # ---- Gehäuselüfter
+    foreach ($f in @($l | Where-Object { $_.Type -eq 'fan' -and $_.Kind -ne 'cpufan' -and $_.Value -gt 0 } | Select-Object -First 6)) { & $row "Lüfter $($f.Label)" ('{0:N0} U/min' -f $f.Value) 'info' '' }
+
+    # ---- Letzter Belastungstest aus der App
     $sf = Join-Path $Sync.Root 'stress-last.json'
     if (Test-Path $sf) {
         try {
             $s = [IO.File]::ReadAllText($sf, [Text.Encoding]::UTF8) | ConvertFrom-Json
             $sev = switch ($s.rating) { 'sehr gut' { 'ok' } 'gut' { 'ok' } 'akzeptabel' { 'low' } 'schlecht' { 'high' } default { 'info' } }
             Add-Finding hardware stress ("Belastungstest vom {0:dd.MM.yyyy}: Kühlung {1}" -f [datetime]$s.time, $s.rating) $sev $s.summary $s.advice
+            $rr = switch ($s.rating) { 'sehr gut' { 'optimal' } 'gut' { 'gut' } 'akzeptabel' { 'optimierbar' } 'schlecht' { 'schlecht' } default { 'info' } }
+            & $row 'Kühlung unter Volllast' ("{0} ({1:dd.MM.yyyy})" -f $s.rating, [datetime]$s.time) $rr "$($s.advice)"
         } catch {}
     } else {
         Add-Finding hardware stress 'Noch kein CPU-Belastungstest gemacht' 'info' '' 'Im Tab »Sensoren« den 60-Sekunden-Test starten: bewertet Kühlung und erkennt Drosselung.'
+        & $row 'Kühlung unter Volllast' 'noch nicht getestet' 'info' 'Im Tab »Sensoren« den 60-Sekunden-Belastungstest starten – erst dann ist die Kühlung wirklich bewertet.'
     }
+
+    $nOpt = @($rows | Where-Object { $_.Split('|')[2] -eq 'optimal' }).Count
+    $nBad = @($rows | Where-Object { $_.Split('|')[2] -in 'optimierbar', 'schlecht' }).Count
+    $rated = @($rows | Where-Object { $_.Split('|')[2] -ne 'info' }).Count
+    $src = @(@($l | ForEach-Object Source | Select-Object -Unique) + $(if ($smi) { 'nvidia-smi' }) + 'Windows' | Where-Object { $_ }) -join ', '
+    Add-Finding hardware sensor-overview ("Sensor-Check: {0} von {1} optimal" -f $nOpt, $rated) 'info' ($rows -join "`n") $(if ($nBad) { "$nBad Werte sind verbesserungswürdig – Tipps stehen jeweils darunter. Quellen: $src." } else { "Alle gemessenen Werte sind im grünen Bereich. Quellen: $src." })
 }
 
 # ---------------------------------------------------------------- Treiber
@@ -227,7 +299,7 @@ function Test-Drivers {
         }
     }
     # Chipsatztreiber
-    $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Manufacturer
+    $cpu = (Get-CpuCached).Manufacturer
     $progs = @($Sync.Data.Programs)
     if ($cpu -match 'AMD') {
         $cs = $progs | Where-Object { $_.DisplayName -match 'AMD Chipset Software|AMD Chipsatz' } | Select-Object -First 1

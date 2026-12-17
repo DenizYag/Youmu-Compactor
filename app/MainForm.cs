@@ -5,36 +5,20 @@ using System.Text.Json;
 
 namespace YoumuCompactor;
 
-record FixItem(string Id, string Label, bool Admin, string Risk, bool Confirm, string Note, bool Available);
-record Finding(string Cat, string Id, string Title, string Sev, string Detail, string Rec, List<FixItem> Fixes, long Bytes)
+public partial class MainForm : Form
 {
-    public string Kind { get; init; } = "info";
-    public bool DefOff { get; init; }
-    public string Group { get; init; } = "";
-    public string STitle { get; init; } = "";
-    public string SWhy { get; init; } = "";
-    public string Todo { get; init; } = "";
-    public string Pick { get; init; } = "";
-    public bool Ready { get; init; }
-}
-record FixResult(bool Ok, string Msg);
-
-public class MainForm : Form
-{
-    static readonly string WorkDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YoumuCompactor");
+    static readonly string WorkDir = AppPaths.WorkDir;
     static readonly string EngineDir = Path.Combine(WorkDir, "engine");
-    static readonly string[] SevOrder = { "critical", "high", "medium", "low", "info", "ok" };
-    static readonly Dictionary<string, string> RiskName = new() { ["low"] = "gering", ["medium"] = "mittel", ["high"] = "hoch" };
 
     List<Finding> findings = new();
     readonly Dictionary<string, (string Name, int Score, int Issues)> cats = new();
     readonly Dictionary<string, FixResult> fixResults = new();
-    readonly HashSet<string> selected = new();
     int overall = -1;
     Process engine;
     bool busy, cancelled;
     string engineMode;
     Action engineDone;
+    bool gotDone;
 
     readonly TitleBar title;
     readonly NavBar nav = new();
@@ -42,9 +26,9 @@ public class MainForm : Form
     readonly Panel host = new() { Dock = DockStyle.Fill, BackColor = Theme.Bg };
     readonly OverviewView overview = new() { Dock = DockStyle.Fill };
     readonly ScanView scanView = new() { Dock = DockStyle.Fill };
-    readonly Panel resultsPage = new() { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(28, 22, 28, 20) };
-    readonly Panel sensorsPage = new() { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(28, 22, 28, 20) };
-    readonly Panel undoPage = new() { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(28, 22, 28, 20) };
+    readonly BackdropPanel resultsPage = new() { Dock = DockStyle.Fill, Padding = new Padding(28, 22, 28, 20) };
+    readonly BackdropPanel sensorsPage = new() { Dock = DockStyle.Fill, Padding = new Padding(28, 22, 28, 20) };
+    readonly BackdropPanel undoPage = new() { Dock = DockStyle.Fill, Padding = new Padding(28, 22, 28, 20) };
     readonly Panel logPage = new() { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(28, 22, 28, 20) };
     readonly Dictionary<string, Control> pages = new();
     readonly Toast toast = new();
@@ -54,12 +38,14 @@ public class MainForm : Form
     readonly ListView lvUndo = new();
     readonly TextBox txtLog = new();
     readonly NeonButton btnUndo = new("Rückgängig machen", true) { Width = 220, Glyph = "\uE7A7" };
+    readonly EmptyState undoEmpty = new() { Title = "NOCH NICHTS ZURÜCKZUNEHMEN", Body = "Hier landet alles, was ich an deinem PC ändere – jeweils mit einem Klick zurücknehmbar. Bisher hab ich noch nichts verändert.", Mood = Mascot.Mood.Happy, Visible = false };
+    string page = "overview";
     readonly TaskList taskList = new() { Dock = DockStyle.Fill };
-    readonly Panel resHead = new() { Dock = DockStyle.Top, Height = 64, BackColor = Theme.Bg };
+    readonly BackdropPanel resHead = new() { Dock = DockStyle.Top, Height = 64 };
     List<TaskItem> tasks = new();
     readonly Dictionary<string, (string Title, string Why)> groupText = new();
     string planSub = "";
-    static readonly string KeepFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YoumuCompactor", "keep.json");
+    static readonly string KeepFile = AppPaths.In("keep.json");
 
     public MainForm()
     {
@@ -94,7 +80,7 @@ public class MainForm : Form
         base.WndProc(ref m);
         if (m.Msg == 0x84 && WindowState == FormWindowState.Normal) // WM_NCHITTEST: Ränder zum Größe-Ändern
         {
-            var p = PointToClient(new Point(m.LParam.ToInt32() & 0xFFFF, m.LParam.ToInt32() >> 16));
+            var p = PointToClient(new Point((short)(m.LParam.ToInt64() & 0xFFFF), (short)((m.LParam.ToInt64() >> 16) & 0xFFFF))); // vorzeichenbehaftet: Monitore links/oberhalb
             const int b = 6;
             bool l = p.X < b, r = p.X >= Width - b, t = p.Y < b, bo = p.Y >= Height - b;
             if (t && l) m.Result = 13; else if (t && r) m.Result = 14; else if (bo && l) m.Result = 16; else if (bo && r) m.Result = 17;
@@ -111,13 +97,18 @@ public class MainForm : Form
             new("sensors", "", "Sensoren"), new("undo", "", "Rückgängig"), new("log", "", "Protokoll")
         });
         nav.Navigate += ShowPage;
-        nav.Footer = "";
         nav.Controls.Add(youmu);
         youmu.ContextTip = YoumuContext;
 
         // Übersicht
         overview.BtnScan.Click += (_, _) => StartScan();
-        overview.CategoryClicked += _ => ShowPage("results");
+        overview.CategoryClicked += cat =>
+        {
+            ShowPage("results");
+            var hit = tasks.FirstOrDefault(t => t.Kind != "kept" && t.Members.Any(m => m.Cat == cat));
+            if (hit != null) { hit.Expanded = true; taskList.Relayout(); taskList.ScrollTo(hit); }
+            else toast.Show("In diesem Bereich ist nichts zu tun", Theme.Lime);
+        };
         overview.BtnFix.Click += (_, _) => StartFix();
         overview.BtnTasks.Click += (_, _) => ShowPage("results");
         scanView.BtnCancel.Click += (_, _) => CancelEngine();
@@ -132,6 +123,7 @@ public class MainForm : Form
         pages["sensors"] = sensorsPage; pages["undo"] = undoPage; pages["log"] = logPage;
         foreach (var p in pages.Values) host.Controls.Add(p);
         host.Controls.Add(toast);
+        host.Resize += (_, _) => { if (toast.Visible) toast.Location = new Point(host.Width - toast.Width - 28, host.Height - toast.Height - 24); };
         Controls.Add(host); Controls.Add(nav); Controls.Add(title);
         ShowPage("overview");
         if (Environment.GetCommandLineArgs().Contains("--scan")) Shown += (_, _) => StartScan();
@@ -150,7 +142,23 @@ public class MainForm : Form
         foreach (var (k, c) in pages) c.Visible = k == key;
         pages[key].BringToFront(); toast.BringToFront();
         nav.Selected = key; nav.Invalidate();
+        page = key;
         if (key == "undo") LoadUndo();
+        UpdateMascot();
+    }
+
+    /// Zeigt eine Seite selbst Youmu groß (leerer Zustand), tritt die kleine Figur in der Seitenleiste zurück.
+    void UpdateMascot()
+    {
+        bool big = page switch
+        {
+            "overview" => overall < 0,
+            "scan" => scanView.Steps.Count == 0 && !busy,
+            "results" => tasks.Count == 0,
+            "undo" => undoEmpty.Visible,
+            _ => false
+        };
+        youmu.Visible = !big;
     }
 
     void BuildResults()
@@ -171,7 +179,7 @@ public class MainForm : Form
         taskList.CheckedChanged += UpdateFixButton;
         taskList.KeepClicked += ToggleKeep;
         taskList.OpenClicked += t => { if (t.OpenFix is { } of) RunQuick(of.Id); };
-        var gap = new Panel { Dock = DockStyle.Top, Height = 10, BackColor = Theme.Bg };
+        var gap = new BackdropPanel { Dock = DockStyle.Top, Height = 10 };
         resultsPage.Controls.Add(taskList); resultsPage.Controls.Add(gap); resultsPage.Controls.Add(resHead);
     }
 
@@ -179,6 +187,18 @@ public class MainForm : Form
     void RunQuick(string id)
     {
         var i = id.IndexOf(':'); var kind = i > 0 ? id[..i] : id; var arg = i > 0 ? id[(i + 1)..] : "";
+        if (kind == "run" && arg == "fw-reboot")
+        {
+            if (!NeonDialog.Ask(this, "Ins BIOS neu starten?", "Der PC startet sofort neu und öffnet direkt das BIOS/UEFI-Setup.\n\nVorher alles speichern und offene Programme schließen. Im BIOS die Einstellung aus der Aufgabe ändern, dann »Save & Exit«.", "Jetzt neu starten", "Abbrechen", Theme.Amber, Mascot.Mood.Worried)) return;
+            try
+            {
+                using var p = Process.Start(new ProcessStartInfo("shutdown.exe", "/r /fw /t 3") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true });
+                p.WaitForExit(5000);
+                if (p.ExitCode != 0) toast.Show(Program.IsAdmin ? "Windows unterstützt den direkten BIOS-Start hier nicht – beim Neustart Entf/F2 drücken" : "Braucht Adminrechte – App als Admin starten", Theme.Amber);
+            }
+            catch (Exception ex) { toast.Show("Neustart nicht möglich: " + ex.Message, Theme.Red); }
+            return;
+        }
         try
         {
             if (kind is "open" or "start-app") Process.Start(new ProcessStartInfo(arg) { UseShellExecute = true });
@@ -211,118 +231,25 @@ public class MainForm : Form
 
     void BuildUndo()
     {
-        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 56, BackColor = Theme.Bg, WrapContents = false };
+        var bar = new BackdropPanel { Dock = DockStyle.Top, Height = 56 };
+        btnUndo.Location = new Point(0, 0);
         bar.Controls.Add(btnUndo);
         Theme.Style(lvUndo, 34);
         lvUndo.CheckBoxes = true; lvUndo.Dock = DockStyle.Fill;
         lvUndo.Columns.Add("Zeitpunkt", 170); lvUndo.Columns.Add("Änderung", 520); lvUndo.Columns.Add("Ort", 440); lvUndo.Columns.Add("Status", 140);
         lvUndo.Resize += (_, _) => lvUndo.Columns[2].Width = Math.Max(200, lvUndo.ClientSize.Width - 170 - 520 - 140 - 2);
-        undoPage.Controls.Add(lvUndo); undoPage.Controls.Add(bar);
+        undoPage.Controls.Add(undoEmpty); undoPage.Controls.Add(lvUndo); undoPage.Controls.Add(bar);
         btnUndo.Click += (_, _) => StartUndo();
     }
-
-    // ---------------------------------------------------------------- Engine
-    void ExtractEngine()
-    {
-        Directory.CreateDirectory(EngineDir);
-        Directory.CreateDirectory(Path.Combine(WorkDir, "reports"));
-        var asm = Assembly.GetExecutingAssembly();
-        foreach (var name in asm.GetManifestResourceNames().Where(n => n.StartsWith("engine\\")))
-        {
-            using var s = asm.GetManifestResourceStream(name)!;
-            using var f = File.Create(Path.Combine(EngineDir, name.Substring(7)));
-            s.CopyTo(f);
-        }
-    }
-
-    void RunEngine(string mode, Action done)
-    {
-        engineMode = mode; cancelled = false;
-        SetBusy(true);
-        txtLog.AppendText($"──── {DateTime.Now:HH:mm:ss}  {ModeName(mode)} ────\r\n");
-        var psi = new ProcessStartInfo("powershell.exe",
-            $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{Path.Combine(EngineDir, "engine.ps1")}\" -Mode {mode} -Dir \"{WorkDir}\"")
-        {
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
-        };
-        engine = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        engine.OutputDataReceived += (_, e) => { if (e.Data != null) BeginInvoke(() => HandleLine(e.Data)); };
-        engine.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) BeginInvoke(() => txtLog.AppendText("  ! " + e.Data + "\r\n")); };
-        bool finished = false;
-        void Complete() { if (finished) return; finished = true; scanView.Finish(); SetBusy(false); if (!cancelled) done(); }
-        engineDone = () => { Complete(); var e = engine; Task.Delay(3000).ContinueWith(_ => { try { if (e is { HasExited: false }) e.Kill(true); } catch { } }); };
-        engine.Exited += (_, _) => BeginInvoke(Complete);
-        engine.Start();
-        engine.BeginOutputReadLine(); engine.BeginErrorReadLine();
-    }
-
-    static string ModeName(string m) => m == "scan" ? "Scan" : m == "undo" ? "Rückgängig" : "Umsetzen";
-
-    void CancelEngine()
-    {
-        if (engine is not { HasExited: false }) return;
-        if (!NeonDialog.Ask(this, "Abbrechen?", "Der laufende Vorgang wird gestoppt. Bereits erledigte Schritte bleiben erhalten.", "Abbrechen", "Weiter", Theme.Red)) return;
-        cancelled = true;
-        try { engine.Kill(true); } catch { }
-        toast.Show($"{ModeName(engineMode)} abgebrochen", Theme.Amber);
-    }
-
-    void HandleLine(string line)
-    {
-        var p = line.Split('|');
-        switch (p[0])
-        {
-            case "@T": if (engineMode == "scan") scanView.Begin(p[1].Split(';')); break;
-            case "@S": if (int.TryParse(p[1], out var s) && s >= 0) scanView.StepStart(s); break;
-            case "@E": if (p.Length >= 4 && int.TryParse(p[1], out var i) && double.TryParse(p[2], out var ms)) scanView.StepEnd(i, ms, p[3] == "ok"); break;
-            case "@P": break;
-            case "@D": engineDone?.Invoke(); break;
-            case "@L": txtLog.AppendText(line.Substring(3) + "\r\n"); break;
-            default: if (line.Trim().Length > 0) txtLog.AppendText("  " + line + "\r\n"); break;
-        }
-    }
-
-    // ---------------------------------------------------------------- Youmu (Sprechblasen)
-    string YoumuBiosHint()
-    {
-        var b = findings.FirstOrDefault(f => f.Id == "bios-overview");
-        if (b == null) return null;
-        var bad = (b.Detail ?? "").Split('\n').Select(l => l.Split('|')).Where(p => p.Length >= 3 && p[2] is "optimierbar" or "schlecht").Select(p => p[0]).ToList();
-        return bad.Count == 0 ? null : $"Im BIOS geht noch was: {string.Join(", ", bad.Take(3))}. Unter Aufgaben → »Dein System« steht genau, was du tun musst.";
-    }
-
-    void YoumuAfterScan()
-    {
-        int n = tasks.Count(t => t.WillRun), manual = tasks.Count(t => t.Kind == "manual");
-        if (n == 0 && manual == 0) { youmu.Say("Alles sauber! Ich hab nichts gefunden, was mich stört.", Mascot.Mood.Happy); return; }
-        var s = n > 0 ? $"Ich hab {n} Sachen gefunden, die ich für dich erledigen kann. Klick einfach auf »Probleme beheben«!" : "";
-        if (manual > 0) s += (s.Length > 0 ? " " : "") + $"{manual} Dinge musst du selbst machen – ich erklär dir, wie.";
-        youmu.Say(s, overall >= 80 ? Mascot.Mood.Happy : Mascot.Mood.Normal);
-    }
-
-    void YoumuPage(string key)
-    {
-        switch (key)
-        {
-            case "overview": if (findings.Count == 0) youmu.Say("Hi, ich bin Youmu! Klick auf »Scannen«, dann räume ich deinen PC mit dir auf."); break;
-            case "results": youmu.Say(YoumuBiosHint() ?? "Klick auf eine Aufgabe, dann klappt sie auf. Haken weg = bleibt, wie es ist."); break;
-            case "sensors": youmu.Say("Hier siehst du live, wie warm dein PC ist. Über 85 °C beim Spielen? Dann Staub raus oder neue Wärmeleitpaste."); break;
-            case "undo": youmu.Say("Alles, was ich geändert hab, kannst du hier zurücknehmen. Keine Angst!"); break;
-            case "log": youmu.Say("Das ist mein Tagebuch – nur für Neugierige."); break;
-        }
-    }
-
-    string YoumuContext() => busy ? "Ich arbeite noch … gleich fertig!" : YoumuBiosHint();
 
     void SetBusy(bool b)
     {
         busy = b;
         overview.BtnScan.Enabled = !b; btnUndo.Enabled = !b; taskList.Locked = b;
-        overview.BtnScan.Text = b ? "LÄUFT …" : "NEU SCANNEN";
+        overview.BtnScan.Text = b ? "LÄUFT …" : "VOLLSTÄNDIGER SCAN";
         if (b) statusTimer.Start(); else { statusTimer.Stop(); title.Status = null; title.Progress = -1; nav.Badges.Remove("scan"); nav.Invalidate(); title.Invalidate(); }
         UpdateFixButton();
+        UpdateMascot();
     }
 
     void UpdateLiveStatus()
@@ -338,14 +265,14 @@ public class MainForm : Form
     void StartScan()
     {
         if (busy) return;
-        selected.Clear(); fixResults.Clear();
+        fixResults.Clear();
         scanView.Mode = "scan"; scanView.Steps.Clear(); scanView.Invalidate();
         ShowPage("scan");
-        youmu.Say("Ich schau mir jetzt alles an – Hardware, Laufwerke, Windows, BIOS. Lass den PC ruhig an, das dauert ein paar Minuten.", Mascot.Mood.Busy);
-        RunEngine("scan", () =>
+        youmu.Say("Vollständiger Scan: Hardware, Sensoren, Laufwerke, Treiber, Windows und BIOS. Lass den PC ruhig an, das dauert nur ein paar Minuten.", Mascot.Mood.Busy);
+        RunEngine("scan", ok =>
         {
-            if (LoadReport()) { ShowPage("overview"); toast.Show($"Scan fertig  ·  Note {overall}", Theme.ScoreColor(overall)); YoumuAfterScan(); }
-            else { toast.Show("Scan fehlgeschlagen – siehe Protokoll", Theme.Red); ShowPage("log"); }
+            if (ok && LoadReport()) { ShowPage("overview"); toast.Show($"Scan fertig  ·  Note {overall}", Theme.ScoreColor(overall)); YoumuAfterScan(); }
+            else { toast.Show("Scan fehlgeschlagen – siehe Protokoll", Theme.Red); youmu.Say("Oh nein, der Scan ist abgebrochen. Im Protokoll steht, woran es lag.", Mascot.Mood.Worried); ShowPage("log"); }
         });
     }
 
@@ -361,20 +288,22 @@ public class MainForm : Form
         chosen = chosen.Where(t => t.WillRun).ToList();
         UpdateFixButton();
         var steps = chosen.SelectMany(t => t.Active.Select(m => (Id: m.Pick, Label: $"{t.Title}>{(t.Members.Count > 1 ? m.STitle : "Ausführen")}"))).GroupBy(x => x.Id).Select(g => g.First()).ToList();
-        File.WriteAllText(Path.Combine(WorkDir, "ids.json"), JsonSerializer.Serialize(steps.Select(x => x.Id)), new UTF8Encoding(false));
+        try { File.WriteAllText(Path.Combine(WorkDir, "ids.json"), JsonSerializer.Serialize(steps.Select(x => x.Id)), new UTF8Encoding(false)); }
+        catch (Exception ex) { toast.Show("Konnte Auswahl nicht speichern: " + ex.Message, Theme.Red); return; }
         try { File.Delete(Path.Combine(WorkDir, "fixresults.json")); } catch { }
         scanView.Mode = "fix";
         scanView.Begin(steps.Select(x => x.Label).ToArray());
         ShowPage("scan");
         youmu.Say($"Los geht's! Ich erledige {chosen.Count} Aufgaben. Spiele bitte solange zu lassen.", Mascot.Mood.Busy);
-        RunEngine("fix", () =>
+        RunEngine("fix", complete =>
         {
             LoadFixResults();
             int ok = fixResults.Values.Count(r => r.Ok), bad = fixResults.Count - ok;
+            if (!complete) bad = Math.Max(1, bad);
             youmu.Say(bad == 0 ? $"Fertig! {ok} Dinge erledigt. Dein PC ist jetzt ein ganzes Stück aufgeräumter." : $"{ok} erledigt, bei {bad} hat es gehakt. Klick die Aufgabe an – da steht, woran es lag.", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
             RefreshTaskStatus(); BuildTasks();
-            var msg = $"{ok} erledigt" + (bad > 0 ? $", {bad} mit Fehler (steht bei der Aufgabe)" : "") + ".\n\nJetzt neu scannen, um den neuen Stand zu sehen?";
-            if (NeonDialog.Ask(this, "Fertig", msg, "Neu scannen", "Später", bad > 0 ? Theme.Amber : Theme.Lime)) StartScan();
+            var msg = (complete ? "" : "Der Vorgang wurde vorzeitig beendet – Details im Protokoll.\n\n") + $"{ok} erledigt" + (bad > 0 ? $", {bad} mit Fehler (steht bei der Aufgabe)" : "") + ".\n\nJetzt neu scannen, um den neuen Stand zu sehen?";
+            if (NeonDialog.Ask(this, "Fertig", msg, "Neu scannen", "Später", bad > 0 ? Theme.Amber : Theme.Lime, bad > 0 ? Mascot.Mood.Worried : Mascot.Mood.Happy)) StartScan();
             else ShowPage("results");
         });
     }
@@ -393,7 +322,8 @@ public class MainForm : Form
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(WorkDir, "report.json"), Encoding.UTF8));
             var r = doc.RootElement;
-            findings = r.GetProperty("findings").EnumerateArray().Select(f =>
+            // PowerShell 5.1 macht aus Ein-Element-Arrays ein Objekt – Arr() fängt beides ab
+            var fl = Arr(r, "findings").Select(f =>
             {
                 var fixes = Arr(f, "fixes").Select(x => new FixItem(Str(x, "id"), Str(x, "label"), Bool(x, "admin"), Str(x, "risk"), Bool(x, "confirm"), Str(x, "note"), Bool(x, "available"))).ToList();
                 var sev = Str(f, "sev"); var kind = Str(f, "kind");
@@ -413,24 +343,23 @@ public class MainForm : Form
                 };
             }).ToList();
             var sc = r.GetProperty("scores");
-            overall = sc.GetProperty("overall").GetInt32();
-            cats.Clear();
-            foreach (var c in sc.GetProperty("categories").EnumerateObject())
-            {
-                var cn = c.Value.GetProperty("counts");
-                int issues = new[] { "critical", "high", "medium", "low" }.Sum(k => cn.GetProperty(k).GetInt32());
-                cats[c.Name] = (Str(c.Value, "name"), c.Value.GetProperty("score").GetInt32(), issues);
-            }
-            var sys = r.GetProperty("system");
+            int ov = Int(sc, "overall");
+            var newCats = new Dictionary<string, (string Name, int Score, int Issues)>();
+            if (sc.TryGetProperty("categories", out var cs) && cs.ValueKind == JsonValueKind.Object)
+                foreach (var c in cs.EnumerateObject())
+                {
+                    int issues = c.Value.TryGetProperty("counts", out var cn) ? new[] { "critical", "high", "medium", "low" }.Sum(k => Int(cn, k)) : 0;
+                    newCats[c.Name] = (Str(c.Value, "name"), Int(c.Value, "score"), issues);
+                }
+            findings = fl; overall = ov;
+            cats.Clear(); foreach (var kv in newCats) cats[kv.Key] = kv.Value;
+            var sys = r.TryGetProperty("system", out var sy) ? sy : default;
             var time = DateTime.TryParse(Str(r, "time"), out var t) ? t : DateTime.Now;
-            int dur = r.TryGetProperty("duration", out var d) ? d.GetInt32() : 0;
+            int dur = Int(r, "duration");
 
             overview.Score = overall;
             overview.Headline = overall >= 85 ? "TOP ZUSTAND" : overall >= 65 ? "VERBESSERBAR" : "HANDLUNGSBEDARF";
             overview.When = $"Scan {time:dd.MM.yyyy · HH:mm}  ·  {Theme.Dur(dur)}";
-            int n(string s) => findings.Count(f => f.Sev == s);
-            overview.Counts = new[] { n("critical"), n("high"), n("medium"), n("low") };
-            overview.Freeable = findings.FirstOrDefault(f => f.Id == "clean-total")?.Bytes ?? 0;
             overview.Cats = cats.Select(c => (c.Key, c.Value.Name, c.Value.Score, c.Value.Issues)).ToList();
             overview.SysInfo = new List<(string, string)>
             {
@@ -442,7 +371,7 @@ public class MainForm : Form
             planSub = findings.FirstOrDefault(f => f.Id == "plan")?.Detail.Replace("\n", "     ") ?? "";
             groupText.Clear();
             if (r.TryGetProperty("groups", out var gr) && gr.ValueKind == JsonValueKind.Object)
-                foreach (var gp in gr.EnumerateObject()) { var a = gp.Value.EnumerateArray().Select(x => x.GetString() ?? "").ToArray(); if (a.Length >= 2) groupText[gp.Name] = (a[0], a[1]); }
+                foreach (var gp in gr.EnumerateObject()) { if (gp.Value.ValueKind != JsonValueKind.Array) continue; var a = gp.Value.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.String ? x.GetString() ?? "" : "").ToArray(); if (a.Length >= 2) groupText[gp.Name] = (a[0], a[1]); }
             fixResults.Clear(); tasks.Clear();
             BuildTasks();
             return true;
@@ -450,6 +379,7 @@ public class MainForm : Form
         catch (Exception ex)
         {
             txtLog.AppendText("Bericht nicht lesbar: " + ex.Message + "\r\n");
+            if (overall < 0) { overview.Headline = "BEREIT"; overview.When = "Noch kein gültiger Scan"; }
             return false;
         }
     }
@@ -470,19 +400,22 @@ public class MainForm : Form
     {
         try
         {
+            // eine kaputte Datei soll nicht den ganzen Verlauf leeren
             overview.History = Directory.GetFiles(Path.Combine(WorkDir, "reports"), "scan-*.json").OrderByDescending(x => x).Take(10).Reverse()
-                .Select(fn => { using var doc = JsonDocument.Parse(File.ReadAllText(fn, Encoding.UTF8)); return doc.RootElement.GetProperty("scores").GetProperty("overall").GetInt32(); }).ToList();
+                .Select(fn => { try { using var doc = JsonDocument.Parse(File.ReadAllText(fn, Encoding.UTF8)); return doc.RootElement.GetProperty("scores").GetProperty("overall").GetInt32(); } catch { return -1; } })
+                .Where(v => v >= 0).ToList();
         }
         catch { overview.History = new(); }
     }
 
-    static string Str(JsonElement e, string p) => e.TryGetProperty(p, out var v) ? v.ValueKind switch
+    static string Str(JsonElement e, string p) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(p, out var v) ? v.ValueKind switch
     {
         JsonValueKind.String => v.GetString() ?? "",
         JsonValueKind.Null or JsonValueKind.Undefined => "",
         JsonValueKind.Array => string.Join("\n", v.EnumerateArray().Select(x => x.ToString())),
         _ => v.ToString()
     } : "";
+    static int Int(JsonElement e, string p) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(p, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : 0;
     static bool Bool(JsonElement e, string p) => e.TryGetProperty(p, out var v) && v.ValueKind == JsonValueKind.True;
     static IEnumerable<JsonElement> Arr(JsonElement e, string p) => e.TryGetProperty(p, out var v) ? v.ValueKind == JsonValueKind.Array ? v.EnumerateArray().ToList() : v.ValueKind == JsonValueKind.Object ? new List<JsonElement> { v } : new List<JsonElement>() : new List<JsonElement>();
 
@@ -537,8 +470,14 @@ public class MainForm : Form
         Sec("manual", "SELBST ERLEDIGEN", "Das kann das Programm nicht für dich machen – hier steht, wie es geht.", Theme.Amber);
         Sec("report", "DEIN SYSTEM", "Ausgelesene Werte zum Nachschauen – aufklappen.", Theme.Lime);
         Sec("kept", "BEHALTEN", "Wird nicht mehr vorgeschlagen.", Theme.Dim);
+        taskList.EmptyTitle = overall < 0 ? "NOCH KEIN SCAN" : "ALLES ERLEDIGT";
+        taskList.EmptyBody = overall < 0
+            ? "Sobald ich deinen PC gescannt hab, stehen hier alle Aufgaben – sortiert nach »erledige ich«, »deine Entscheidung« und »selbst machen«."
+            : "Ich hab nichts mehr gefunden, das ich für dich tun kann. Schau ab und zu wieder vorbei – ein Scan im Monat reicht.";
+        taskList.EmptyMood = overall < 0 ? Mascot.Mood.Normal : Mascot.Mood.Happy;
         taskList.SetRows(rows);
         resHead.Invalidate();
+        UpdateMascot();
         // Übersicht in Worten
         long junk = findings.Where(f => f.Group == "clean" || f.Id is "dl-installers" or "dupes").Sum(f => f.Bytes);
         var plan = findings.Where(f => f.Kind == "plan").ToList();
@@ -583,7 +522,6 @@ public class MainForm : Form
         btnFix.Text = n > 0 ? $"{n} ERLEDIGEN" : "ERLEDIGEN";
         int auto = n;
         taskList.Invalidate();
-        overview.FixCount = auto;
         overview.BtnFix.Text = auto > 0 ? $"{auto} PROBLEME BEHEBEN" : "ALLES ERLEDIGT";
         overview.BtnFix.Enabled = auto > 0 && !busy;
         overview.Invalidate();
@@ -615,6 +553,10 @@ public class MainForm : Form
         }
         catch (Exception ex) { txtLog.AppendText("Rückgängig-Liste nicht lesbar: " + ex.Message + "\r\n"); }
         lvUndo.EndUpdate();
+        undoEmpty.Visible = lvUndo.Items.Count == 0;
+        btnUndo.Visible = !undoEmpty.Visible;
+        if (undoEmpty.Visible) undoEmpty.BringToFront();
+        UpdateMascot();
     }
 
     void StartUndo()
@@ -623,8 +565,13 @@ public class MainForm : Form
         var ids = lvUndo.CheckedItems.Cast<ListViewItem>().Select(i => i.Tag as string).Where(s => !string.IsNullOrEmpty(s)).ToArray();
         if (ids.Length == 0) { toast.Show("Erst Änderungen anhaken", Theme.Mute); return; }
         if (!NeonDialog.Ask(this, "Rückgängig machen", $"{ids.Length} Änderung(en) auf den vorherigen Stand zurücksetzen?", "Zurücksetzen")) return;
-        File.WriteAllText(Path.Combine(WorkDir, "undo-ids.json"), JsonSerializer.Serialize(ids), new UTF8Encoding(false));
-        RunEngine("undo", () =>
+        try
+        {
+            File.WriteAllText(Path.Combine(WorkDir, "undo-ids.json"), JsonSerializer.Serialize(ids), new UTF8Encoding(false));
+            File.Delete(Path.Combine(WorkDir, "fixresults.json")); // sonst zählen Ergebnisse vom letzten Umsetzen mit
+        }
+        catch (Exception ex) { toast.Show("Konnte Auswahl nicht speichern: " + ex.Message, Theme.Red); return; }
+        RunEngine("undo", _ =>
         {
             LoadFixResults();
             int ok = fixResults.Values.Count(r => r.Ok);

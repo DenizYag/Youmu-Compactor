@@ -86,7 +86,8 @@ class TitleBar : Control
     {
         var g = e.Graphics; Theme.Hq(g); g.Clear(Theme.Bg);
         // Logo + Schriftzug
-        IconArt.Draw(g, new RectangleF(16, 10, 28, 28), false);
+        if (YoumuArt.Has) YoumuArt.Avatar(g, new RectangleF(15, 9, 30, 30), Theme.Cyan);
+        else IconArt.Draw(g, new RectangleF(16, 10, 28, 28), false);
         using var f1 = Theme.Display(13f, FontStyle.Bold);
         using var f2 = Theme.Display(13f, FontStyle.Regular);
         Theme.GlowText(g, "YOUMU", f1, Theme.Cyan, new PointF(54, 14), 5);

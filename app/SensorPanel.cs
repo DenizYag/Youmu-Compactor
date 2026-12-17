@@ -37,10 +37,10 @@ public class SensorPanel : UserControl
     public SensorPanel(string workDir)
     {
         this.workDir = workDir;
-        BackColor = Theme.Bg; ForeColor = Theme.Text; Dock = DockStyle.Fill;
+        BackColor = Theme.Bg; ForeColor = Theme.Text; Dock = DockStyle.Fill; DoubleBuffered = true;
 
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 50, BackColor = Theme.Bg, WrapContents = false };
-        lblSource.AutoSize = true; lblSource.ForeColor = Theme.Mute; lblSource.Font = Theme.Ui(9f); lblSource.Margin = new Padding(10, 12, 0, 0);
+        var top = new BackdropFlow { Dock = DockStyle.Top, Height = 50, WrapContents = false };
+        lblSource.AutoSize = true; lblSource.ForeColor = Theme.Mute; lblSource.Font = Theme.Ui(9f); lblSource.Margin = new Padding(10, 12, 0, 0); lblSource.BackColor = Color.Transparent;
         top.Controls.AddRange(new Control[] { btnStress, btnInstall, lblSource });
         btnStress.Click += (_, _) => ToggleStress();
         btnInstall.Click += (_, _) => InstallCoreTemp();
@@ -49,6 +49,7 @@ public class SensorPanel : UserControl
 
         var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, BackColor = Theme.Bg, SplitterWidth = 16 };
         split.Panel1.BackColor = Theme.Bg; split.Panel2.BackColor = Theme.Bg;
+        split.Paint += (_, e) => Deco.Backdrop(e.Graphics, split);
         Theme.Style(lv, 30);
         lv.Columns.Add("Sensor", 200); lv.Columns.Add("Aktuell", 104); lv.Columns.Add("Min", 100); lv.Columns.Add("Max", 100); lv.Columns.Add("Quelle", 96);
         Theme.FillFirstColumn(lv);
@@ -56,16 +57,18 @@ public class SensorPanel : UserControl
         split.Panel1.Controls.Add(lv);
         verdict.Dock = DockStyle.Top; verdict.Height = 150;
         chart.Dock = DockStyle.Fill;
-        var gap = new Panel { Dock = DockStyle.Top, Height = 14, BackColor = Theme.Bg };
+        var gap = new BackdropPanel { Dock = DockStyle.Top, Height = 14 };
         split.Panel2.Controls.Add(chart); split.Panel2.Controls.Add(gap); split.Panel2.Controls.Add(verdict);
 
-        var gap0 = new Panel { Dock = DockStyle.Top, Height = 12, BackColor = Theme.Bg };
+        var gap0 = new BackdropPanel { Dock = DockStyle.Top, Height = 12 };
         Controls.Add(split); Controls.Add(gap0); Controls.Add(gauges); Controls.Add(top);
         Load += (_, _) => { split.SplitterDistance = (int)(Width * 0.52); LoadLastStress(); };
         timer.Tick += (_, _) => Tick();
         timer.Start();
         GetSystemTimes(out lastIdle, out lastKernel, out lastUser);
     }
+
+    protected override void OnPaintBackground(PaintEventArgs e) => Deco.Backdrop(e.Graphics, this);
 
     async void InstallCoreTemp()
     {
@@ -287,7 +290,7 @@ public class SensorPanel : UserControl
         public void Set(int i, string n, string val, Color c, string sub, double frac) => v[i] = (n, val, c, sub, Math.Clamp(frac, 0, 1));
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics; Theme.Hq(g); g.Clear(Theme.Bg);
+            var g = e.Graphics; Deco.Backdrop(g, this); Theme.Hq(g);
             float w = (Width - 14 * 3) / 4f;
             using var nf = Theme.Ui(8f, FontStyle.Bold);
             using var vf = Theme.Display(26f);
@@ -297,7 +300,7 @@ public class SensorPanel : UserControl
                 var (n, val, c, sub, frac) = v[i];
                 if (n == null) continue;
                 var r = new RectangleF(i * (w + 14), 0, w, Height - 2);
-                using (var p = Theme.Round(r, 12)) { using var b = new SolidBrush(Theme.Surface); g.FillPath(b, p); using var pen = new Pen(c == Theme.Dim ? Theme.Line : Theme.A(c, 110), 1.2f); g.DrawPath(pen, p); }
+                Theme.Glass(g, r, 12, c == Theme.Dim ? Theme.Mute : c);
                 Txt.Draw(g, n, nf, new Point((int)r.X + 16, (int)r.Y + 14), Theme.Mute);
                 Theme.GlowText(g, val, vf, c, new PointF(r.X + 16, r.Y + 36), 6);
                 Txt.Draw(g, sub, sf, new Rectangle((int)r.X + 16, (int)r.Y + 80, (int)r.Width - 24, 18), Theme.Mute, TextFormatFlags.EndEllipsis);
@@ -313,16 +316,20 @@ public class SensorPanel : UserControl
         public void Set(string h, Color c, string l1, string l2, double p = -1) { head = h; col = c; line1 = l1; line2 = l2; prog = p; Invalidate(); }
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics; Theme.Hq(g); g.Clear(Theme.Bg);
+            var g = e.Graphics; Deco.Backdrop(g, this); Theme.Hq(g);
             var r = new RectangleF(0.5f, 0.5f, Width - 2, Height - 2);
-            using (var p = Theme.Round(r, 12)) { using var b = new SolidBrush(Theme.Surface); g.FillPath(b, p); using var pen = new Pen(Theme.A(col, 110), 1.2f); g.DrawPath(pen, p); }
+            Theme.Glass(g, r, 12, col == Theme.Dim ? Theme.Mute : col);
+            // Youmu schaut beim Belastungstest mit (Avatar-Ring in der Farbe des Ergebnisses)
+            bool av = Width > 360;
+            if (av) { YoumuArt.Avatar(g, new RectangleF(Width - 92, 18, 68, 68), col == Theme.Dim ? Theme.Cyan : col); Deco.Sparkle(g, new PointF(Width - 98, 24), 3f, Theme.Magenta, 190); }
+            int tw = Width - 36 - (av ? 100 : 0);
             using var lf = Theme.Ui(8f, FontStyle.Bold);
             Txt.Draw(g, "KÜHLUNG UNTER VOLLLAST", lf, new Point(18, 14), Theme.Mute);
             using var hf = Theme.Display(24f);
             Theme.GlowText(g, head, hf, col, new PointF(18, 36), 7);
             using var tf = Theme.Ui(9.5f);
-            Txt.Draw(g, line1, tf, new Rectangle(18, 82, Width - 36, 20), Theme.Text, TextFormatFlags.EndEllipsis);
-            Txt.Draw(g, line2, tf, new Rectangle(18, 104, Width - 36, 40), Theme.Mute, TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+            Txt.Draw(g, line1, tf, new Rectangle(18, 82, tw, 20), Theme.Text, TextFormatFlags.EndEllipsis);
+            Txt.Draw(g, line2, tf, new Rectangle(18, 104, tw, 40), Theme.Mute, TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
             if (prog >= 0) Theme.Bar(g, new RectangleF(18, Height - 20, Width - 38, 5), prog, Theme.Cyan, Theme.Magenta);
         }
     }
@@ -333,9 +340,9 @@ public class SensorPanel : UserControl
         public Chart() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); }
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics; Theme.Hq(g); g.Clear(Theme.Bg);
+            var g = e.Graphics; Deco.Backdrop(g, this); Theme.Hq(g);
             var card = new RectangleF(0.5f, 0.5f, Width - 2, Height - 2);
-            using (var p = Theme.Round(card, 12)) { using var b = new SolidBrush(Theme.Surface); g.FillPath(b, p); using var pen = new Pen(Theme.Line); g.DrawPath(pen, p); }
+            Theme.Glass(g, card, 12, Theme.Mute);
             using var f = Theme.Ui(8f);
             using var lf = Theme.Ui(8f, FontStyle.Bold);
             Txt.Draw(g, "TEMPERATUR", lf, new Point(18, 14), Theme.Magenta);

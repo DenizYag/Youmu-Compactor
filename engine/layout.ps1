@@ -1,9 +1,10 @@
 ﻿# Laufwerks-Aufteilung, Spiele, Programmnutzung, Updates
 
+# 3 = NVMe, 2 = SSD, 1 = erkannte HDD, 0 = unbekannt (z. B. NVMe hinter RAID/RST – darf nicht als HDD gelten)
 function Get-SpeedRank([string]$Letter) {
     $m = $Sync.Data.Media[$Letter]
-    if (-not $m) { return 1 }
-    switch ($m.kind) { 'NVMe-SSD' { 3 } 'SSD' { 2 } default { 1 } }
+    if (-not $m) { return 0 }
+    switch ($m.kind) { 'NVMe-SSD' { 3 } 'SSD' { 2 } 'HDD' { 1 } default { 0 } }
 }
 
 # Wann wurde welche exe zuletzt gestartet? (Prefetch = alle Programme, braucht Admin; UserAssist = per Explorer gestartete)
@@ -109,7 +110,7 @@ function Get-Games {
         }
     }
     # Xbox-App-Spiele
-    foreach ($v in @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' })) {
+    foreach ($v in @(Get-VolumeCached | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' })) {
         foreach ($d in @(Get-ChildItem "$($v.DriveLetter):\XboxGames" -Directory -ErrorAction SilentlyContinue)) { & $add $d.Name 'Xbox' $d.FullName 0 $null }
     }
     $games
@@ -129,25 +130,31 @@ function Test-Games {
 }
 
 # ---------------------------------------------------------------- Laufwerks-Aufteilung
+# Größte Ordner ohne reine »Container« (ein Kind trägt > 60 %). O(n) über eine Eltern-Tabelle statt O(n²).
 function Get-MeaningfulDirs($Sizes, [long]$Min, [int]$Take) {
     $cand = @($Sizes.GetEnumerator() | Where-Object { $_.Value -ge $Min -and $_.Key.Split('\').Count -ge 2 -and $_.Key -notmatch '\$Recycle\.Bin|System Volume Information' })
-    $keep = foreach ($c in $cand) {
-        $depth = $c.Key.Split('\').Count
-        $child = $cand | Where-Object { $_.Key.Split('\').Count -eq $depth + 1 -and $_.Key.StartsWith($c.Key + '\') -and $_.Value -gt 0.6 * $c.Value }
-        if (-not $child) { $c }
+    $maxChild = @{}
+    foreach ($c in $cand) {
+        $i = $c.Key.LastIndexOf('\'); if ($i -lt 1) { continue }
+        $parent = $c.Key.Substring(0, $i)
+        if (-not $maxChild.ContainsKey($parent) -or $maxChild[$parent] -lt $c.Value) { $maxChild[$parent] = $c.Value }
     }
+    $keep = foreach ($c in $cand) { if (-not ($maxChild.ContainsKey($c.Key) -and $maxChild[$c.Key] -gt 0.6 * $c.Value)) { $c } }
     @($keep | Sort-Object Value -Descending | Select-Object -First $Take)
 }
 
 function Test-DriveLayout {
     $media = $Sync.Data.Media
-    $vols = @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.Size -gt 5GB } | Sort-Object DriveLetter)
+    $vols = @(Get-VolumeCached | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.Size -gt 5GB } | Sort-Object DriveLetter)
     $trees = @{}
     $allBig = New-Object System.Collections.Generic.List[object]
+    # alle Laufwerke gleichzeitig mit mehreren Threads vermessen (vorher nacheinander: Hauptteil der Scan-Zeit)
+    Set-ScanProgress $Sync.Progress ("Laufwerke {0} werden vermessen …" -f (($vols | ForEach-Object { "$($_.DriveLetter):" }) -join ' '))
+    $all = [PcOpt.Fs]::TreeMany([string[]]@($vols | ForEach-Object { "$($_.DriveLetter):\" }), 6, 1GB, [Math]::Min(16, [Math]::Max(4, 2 * [Environment]::ProcessorCount)))
+    $vi = 0
     foreach ($v in $vols) {
         $dl = "$($v.DriveLetter)"
-        Set-ScanProgress $Sync.Progress "Laufwerk $($dl): wird vermessen …"
-        $t = [PcOpt.Fs]::Tree("$($dl):\", 6, 1GB)
+        $t = $all[$vi]; $vi++
         $trees[$dl] = $t
         foreach ($b in $t.Big) { $allBig.Add($b) }
         $top = Get-MeaningfulDirs $t.Sizes 1GB 15
@@ -165,7 +172,7 @@ function Test-DriveLayout {
         $dl = "$($v.DriveLetter)"; $t = $trees[$dl]
         $g = ($games | Where-Object Drive -eq $dl | Measure-Object Bytes -Sum).Sum
         $sys = 0; foreach ($k in "$($dl):\Windows", "$($dl):\Program Files", "$($dl):\Program Files (x86)", "$($dl):\ProgramData") { $s = 0; if ($t.Sizes.TryGetValue($k, [ref]$s)) { $sys += $s } }
-        $u = 0; foreach ($p in $usr.Values) { if ($p -like "$($dl):*") { $u += (Get-DirStats $p).Bytes } }
+        $u = 0; foreach ($p in $usr.Values) { if ($p -like "$($dl):*") { $s = 0; if ($t -and $t.Sizes.TryGetValue($p.TrimEnd('\'), [ref]$s)) { $u += $s } else { $u += (Get-DirStats $p).Bytes } } }  # Baum kennt die Größe schon
         $m = $media[$dl]
         '{0}:  {1,-9} {2,9} gesamt, {3,9} frei  |  Spiele {4}, System/Programme {5}, Benutzerordner {6}' -f $dl, $m.kind, (Format-Bytes $v.Size), (Format-Bytes $v.SizeRemaining), (Format-Bytes $g), (Format-Bytes $sys), (Format-Bytes $u)
     }
@@ -195,12 +202,14 @@ function Test-DriveLayout {
         $fx += New-Fix "open:$($gm.Path)" 'Spielordner öffnen'
         $lp = if ($days -ne $null) { "zuletzt gespielt vor $days Tagen" } else { 'zuletzt gespielt: unbekannt' }
         $det = "{0}`n{1}, {2}, {3}" -f $gm.Path, (Format-Bytes $gm.Bytes), $gm.Launcher, $lp
+        # Verschieben übernimmt das Tool selbst (Kopie + Verknüpfung, rückgängig machbar) statt nur Anleitung
+        $mv = if ($target) { New-Fix "move-game:$($gm.Path)|$($target.Key):\Spiele" ("Nach $($target.Key):\Spiele verschieben") -Risk medium -Note 'Kopiert das Spiel, prüft die Kopie und legt am alten Ort eine Verknüpfung an – der Launcher merkt keinen Unterschied. Über »Rückgängig« zurückholbar.' }
         if ($gm.Drive -eq 'C' -and $cTight -and $target -and $target.Value.Rank -ge 2) {
-            Add-Finding storage "game-c-$($gm.Name)" ("Spiel »{0}« ({1}) liegt auf C: – besser auf {2}:" -f $gm.Name, (Format-Bytes $gm.Bytes), $target.Key) 'medium' $det ("C: ist knapp und gehört Windows. Auf {0}: ({1}) ist Platz und es ist genauso schnell. {2}" -f $target.Key, $media[$target.Key].kind, $how) $fx $gm.Bytes
+            Add-Finding storage "game-c-$($gm.Name)" ("Spiel »{0}« ({1}) liegt auf C: – besser auf {2}:" -f $gm.Name, (Format-Bytes $gm.Bytes), $target.Key) 'medium' $det ("C: ist knapp und gehört Windows. Auf {0}: ({1}) ist Platz und es ist genauso schnell. {2}" -f $target.Key, $media[$target.Key].kind, $how) (@($mv) + $fx) $gm.Bytes
         }
         elseif ($cur.Rank -eq 1 -and $target -and $target.Value.Rank -ge 2) {
             $sev = if ($days -ne $null -and $days -le 60) { 'medium' } else { 'low' }
-            Add-Finding storage "game-hdd-$($gm.Name)" ("Spiel »{0}« liegt auf der langsamen Festplatte {1}:" -f $gm.Name, $gm.Drive) $sev $det ("Auf der SSD {0}: lädt es deutlich schneller. {1}" -f $target.Key, $how) $fx $gm.Bytes
+            Add-Finding storage "game-hdd-$($gm.Name)" ("Spiel »{0}« liegt auf der langsamen Festplatte {1}:" -f $gm.Name, $gm.Drive) $sev $det ("Auf der SSD {0}: lädt es deutlich schneller. {1}" -f $target.Key, $how) (@($mv) + $fx) $gm.Bytes
         }
         if ($days -ne $null -and $days -gt 180 -and $gm.Bytes -gt 10GB) {
             Add-Finding storage "game-old-$($gm.Name)" ("Spiel »{0}« seit {1} Tagen nicht gespielt ({2})" -f $gm.Name, $days, (Format-Bytes $gm.Bytes)) 'low' $det 'Deinstallieren (Spielstände liegen meist in der Cloud) oder auf die HDD auslagern, um SSD-Platz frei zu machen.' $fx $gm.Bytes
@@ -325,11 +334,11 @@ function Test-ProgramUpdates {
 # Ziel: volle Laufwerke entlasten. Rollen: NVMe = Windows + aktive Spiele, SSD = persönliche Ordner + gelegentliche Spiele,
 # HDD = Archiv (Downloads, Videos, lange nicht gespielte Spiele – alles, was man notfalls neu laden kann).
 function Test-StoragePlan {
-    $vols = @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.Size -gt 20GB })
+    $vols = @(Get-VolumeCached | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.Size -gt 20GB })
     if ($vols.Count -lt 2) { return }
     $st = @{}
     foreach ($v in $vols) { $dl = "$($v.DriveLetter)"; $st[$dl] = @{ Free = [int64]$v.SizeRemaining; Size = [int64]$v.Size; Rank = (Get-SpeedRank $dl); Start = [int64]$v.SizeRemaining } }
-    $kindName = @{ 3 = 'NVMe-SSD'; 2 = 'SSD'; 1 = 'Festplatte' }
+    $kindName = @{ 3 = 'NVMe-SSD'; 2 = 'SSD'; 1 = 'Festplatte'; 0 = 'Laufwerk' }
     $pct = { param($d) $st[$d].Free / $st[$d].Size }
     $target = {
         param([string]$From, [int64]$Bytes, [int[]]$Ranks)

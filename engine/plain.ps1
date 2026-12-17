@@ -32,15 +32,16 @@ function Set-SimpleView {
         $p = $fx | Where-Object { $_.id -notmatch '^(open|run|start-app):' } | Select-Object -First 1
         $kind = $null; $grp = ''; $st = $f.title; $why = $f.rec; $todo = ''
         $id = $f.id
+        $quiet = $f.sev -in 'ok', 'info'   # nichts zu tun → keine Aufgabe erzwingen
 
         switch -regex ($id) {
             '^reboot$' { $kind = 'manual'; $st = 'PC neu starten'; $todo = 'Windows wartet auf einen Neustart, um Updates abzuschließen. Danach laufen auch alle Prüfungen vollständig.' }
             '^bdo-crc$' {
-                $kind = 'manual'; $st = 'Black Desert repariert immer wieder Spieldateien'
+                if ($quiet) { $kind = 'info'; break }; $kind = 'manual'; $st = 'Black Desert repariert immer wieder Spieldateien'
                 $todo = "Die Laufwerke sind gesund – meist steckt der Arbeitsspeicher dahinter.`n1. Im BIOS »XMP« (Extreme Memory Profile) testweise auf »Disabled« stellen.`n2. Eine Woche normal spielen.`n3. Kommt die Meldung nicht mehr, läuft der RAM mit XMP instabil. Dann XMP aus lassen oder mit etwas weniger Takt betreiben.`nXMP hat nichts mit Emulatoren zu tun – dafür ist »SVM Mode« zuständig, der bleibt an."
             }
             '^ram-xmp$' { $kind = 'manual'; $st = 'Arbeitsspeicher läuft langsamer als möglich (XMP aus)'; $todo = "$($f.rec)`n$($Sync.Data.XmpHow)" }
-            '^bios-overview$' { $kind = 'report'; $st = $f.title; $todo = $f.detail }
+            '^(bios|sensor)-overview$' { $kind = 'report'; $st = $f.title; $todo = $f.detail }
             '^bios-old$' { $kind = 'manual'; $st = 'BIOS aktualisieren'; $todo = $f.rec }
             '^pcie-width$' { $kind = 'manual'; $st = 'Grafikkarte richtig einstecken'; $todo = $f.rec }
             '^hvci$' { $kind = 'ask'; $st = 'Speicherintegrität ausschalten (mehr FPS)' }
@@ -50,26 +51,29 @@ function Set-SimpleView {
             '^drv-gpu$' { $st = 'Grafiktreiber aktualisieren'; $why = $f.title + '. Neue Treiber bringen oft mehr FPS und weniger Abstürze.' }
             '^drv-generic-' { $st = ($f.title -replace '^Windows-Standardtreiber für (.*)$', 'Richtigen Treiber für »$1« installieren'); $todo = 'Windows nutzt hier nur einen Notfall-Treiber. Den passenden Treiber von der Herstellerseite des Mainboards/Geräts installieren.' }
             '^uac$' { $st = 'Sicherheitsabfrage für Systemänderungen einschalten'; $why = 'Gerade darf jedes Programm ohne Rückfrage Systemänderungen machen – auch Schadsoftware. Danach fragt Windows kurz nach, wie auf jedem normalen PC.' }
-            '^restore$' { $kind = 'auto'; $st = 'Wiederherstellungspunkte einschalten'; $why = 'Damit lässt sich Windows nach einem missglückten Update oder Treiber auf einen funktionierenden Stand zurücksetzen.' }
+            '^restore$' { if ($quiet) { $kind = 'info'; break }; $kind = 'auto'; $st = 'Wiederherstellungspunkte einschalten'; $why = 'Damit lässt sich Windows nach einem missglückten Update oder Treiber auf einen funktionierenden Stand zurücksetzen.' }
             '^(winupdate|drv-wu)$' { $grp = 'winupd' }
-            '^updates$' { $kind = 'auto'; $st = ($f.title -replace '(\d+) Programme haben Updates', '$1 Programme aktualisieren'); $why = 'Neueste Versionen über winget, still im Hintergrund. Offene Programme werden dabei eventuell kurz geschlossen.' }
+            '^updates$' { if ($quiet) { $kind = 'info'; break }; $kind = 'auto'; $st = ($f.title -replace '(\d+) Programme haben Updates', '$1 Programme aktualisieren'); $why = 'Neueste Versionen über winget, still im Hintergrund. Offene Programme werden dabei eventuell kurz geschlossen.' }
             '^unused-(?!E$|F$|[A-Z]$)' {
                 $n = $f.title -replace '^Ungenutzt: ', '' -replace ' – .*$', ''
                 $st = "$n deinstallieren"; $why = (($f.title -replace '^.* – ', '') + '.') -replace '^n', 'N'
             }
-            '^svc-(?!count)' { $st = ($f.title -replace '^Dienst: (.*)$', 'Dienst »$1« nur bei Bedarf starten'); $why = 'Läuft sonst ständig im Hintergrund. Startet weiterhin, sobald das Programm ihn braucht.' }
+            '^svc-(?!count$|failed$)' { $st = ($f.title -replace '^Dienst: (.*)$', 'Dienst »$1« nur bei Bedarf starten'); $why = 'Läuft sonst ständig im Hintergrund. Startet weiterhin, sobald das Programm ihn braucht.' }
             '^st-' { $st = ($f.title -replace '^Autostart: (.*)$', '$1 nicht mehr mit Windows starten'); $why = 'Das Programm lässt sich weiterhin ganz normal öffnen. Was du täglich brauchst: auf »Behalten« setzen.' }
-            '^secureboot$' { $kind = 'manual'; $st = 'Secure Boot ist aus'; $todo = 'Nur wichtig, wenn ein Spiel es verlangt (z. B. Valorant, neuere Call of Duty / Battlefield). Einschalten im BIOS: »CSM Support« auf Disabled, dann »Secure Boot« auf Enabled. Wenn du es nicht brauchst: »Behalten«.' }
+            '^secureboot$' { if ($quiet) { $kind = 'info'; break }; $kind = 'manual'; $st = 'Secure Boot ist aus'; $todo = 'Nur wichtig, wenn ein Spiel es verlangt (z. B. Valorant, neuere Call of Duty / Battlefield). Einschalten im BIOS: »CSM Support« auf Disabled, dann »Secure Boot« auf Enabled. Wenn du es nicht brauchst: »Behalten«.' }
             '^av-excl$' { $kind = 'manual'; $st = 'Ausnahmen im Virenschutz prüfen'; $todo = 'Schau, ob du jede Ausnahme selbst angelegt hast. Schadsoftware trägt sich dort gern ein. Unbekannte Einträge entfernen.' }
-            '^disk-\d+$' { if ($f.sev -eq 'ok' -or $f.sev -eq 'info') { $kind = 'info'; break }; $kind = 'manual'; $st = ($f.title -replace '^Laufwerk (.+?) \(.*?([A-Z]):\).*$', 'Alte Festplatte $2: ($1)'); $todo = 'Diese Festplatte nur als Ablage für Dinge nutzen, die man neu laden kann (Spiele, Downloads). Wichtige Dateien nie nur dort speichern.' }
+            '^disk-\d+$' {
+                if ($quiet) { $kind = 'info'; break }
+                if ($f.sev -in 'medium', 'high', 'critical' -or $f.title -notmatch 'alte Festplatte') { $kind = 'manual'; $todo = $f.rec; break }  # Lesefehler/Verschleiß: »SOFORT sichern« nicht überschreiben
+                $kind = 'manual'; $st = ($f.title -replace '^Laufwerk (.+?) \(.*?([A-Z]):\).*$', 'Alte Festplatte $2: ($1)'); $todo = 'Diese Festplatte nur als Ablage für Dinge nutzen, die man neu laden kann (Spiele, Downloads). Wichtige Dateien nie nur dort speichern.' }
             '^av-full$' { $kind = 'ask'; $st = 'Vollständigen Virenscan starten'; $why = 'Läuft im Hintergrund, du kannst normal weiterarbeiten.' }
             '^dl-installers$' { $st = 'Alte Installationsdateien aus »Downloads« löschen'; $why = ($f.title -replace '^(\d+).*\((.*)\)$', '$1 Setup-Dateien und Archive ($2). Sie landen im Papierkorb.') }
-            '^dupes$' { $kind = 'ask'; $st = 'Doppelte Dateien löschen'; $why = 'Von jeder Datei bleibt eine Kopie, der Rest wandert in den Papierkorb.' }
+            '^dupes$' { if ($quiet) { $kind = 'info'; break }; $kind = 'ask'; $st = 'Doppelte Dateien löschen'; $why = 'Von jeder Datei bleibt eine Kopie, der Rest wandert in den Papierkorb.' }
             '^path$' { $kind = 'auto'; $st = 'Kaputte Einträge in der PATH-Variable entfernen'; $why = 'Verweise auf Ordner, die es nicht mehr gibt. Ein Backup wird angelegt.' }
             '^(tw-debloat-|debloat-)' { $grp = 'debloat' }
             '^tw-privacy-' { $grp = 'privacy' }
-            '^tw-security-autoplay$' { $kind = 'auto'; $st = 'Automatische Wiedergabe für USB-Sticks abschalten'; $why = 'Verhindert, dass ein fremder USB-Stick beim Einstecken etwas startet.' }
-            '^tw-comfort-storage-sense$' { $kind = 'auto'; $st = 'Automatisches Aufräumen einschalten'; $why = 'Windows leert dann regelmäßig Temp-Dateien und den Papierkorb (Dateien älter als 30 Tage).' }
+            '^tw-security-autoplay$' { if ($quiet) { $kind = 'info'; break }; $kind = 'auto'; $st = 'Automatische Wiedergabe für USB-Sticks abschalten'; $why = 'Verhindert, dass ein fremder USB-Stick beim Einstecken etwas startet.' }
+            '^tw-comfort-storage-sense$' { if ($quiet) { $kind = 'info'; break }; $kind = 'auto'; $st = 'Automatisches Aufräumen einschalten'; $why = 'Windows leert dann regelmäßig Temp-Dateien und den Papierkorb (Dateien älter als 30 Tage).' }
             '^clean-br-' {
                 $bn = "$($f.browser)"; $grp = 'br-' + ($bn -replace '\W', '').ToLower()
                 if (-not $script:GroupText.ContainsKey($grp)) { $script:GroupText[$grp] = @("$bn aufräumen", "Wähle selbst, was weg darf. Passwörter, Cookies (Logins), Lesezeichen, Autofill und offene Tabs fasse ich nie an. $bn muss dafür geschlossen sein.") }
@@ -83,8 +87,9 @@ function Set-SimpleView {
             '^plan$' { $kind = 'plansum' }
             '^plan-' { $kind = 'plan' }
             '^(game-old-|kf-)' { if ($plan.Count) { $kind = 'info' } }
+            '^game-(hdd|c)-(.+)$' { if ($plan -contains "plan-game-$($Matches[2])") { $kind = 'info' } }  # sonst zwei Aufgaben für dasselbe Spiel
             '^(vol-[A-Z]|unused-[A-Z])$' { if ($plan.Count) { $kind = 'info' } }
-            '^(tasks|svc-count|procs|progs|prog-dups|layout|use-[A-Z]|bigfiles|games|drv-overview|drv-old|sys-errors|app-crash|app-hang|stress|vfx|anticheat|hosts|bitlocker|bios|clean-total|dl-old|cpu-temp|winsxs|dism|fscheck|unused|upd-.*)$' { $kind = 'info' }
+            '^(tasks|svc-count|procs|progs|prog-dups|layout|use-[A-Z]|bigfiles|games|drv-overview|drv-old|sys-errors|app-crash|app-hang|stress|vfx|anticheat|hosts|bitlocker|bios|clean-total|dl-old|cpu-temp|winsxs|dism|fscheck|unused|upd-.*)$' { if ($f.sev -notin 'medium', 'high', 'critical') { $kind = 'info' } }  # Ernstes (z. B. Systemabbild beschädigt, 85 °C) bleibt eine Aufgabe
         }
 
         if (-not $kind) {
@@ -95,6 +100,10 @@ function Set-SimpleView {
             else { $kind = 'manual' }
         }
         if ($kind -eq 'manual' -and -not $todo) { $todo = $f.rec }
+        # BIOS-Aufgaben: direkt ins BIOS neu starten können (App fragt vorher nach)
+        if ($kind -eq 'manual' -and $id -match '^(ram-xmp|bios-rebar|bios-svm|bios-old|secureboot|bdo-crc)$' -and -not ($fx | Where-Object { $_.id -eq 'run:fw-reboot' })) {
+            $f.fixes = @($fx) + @(New-Fix 'run:fw-reboot' 'Ins BIOS neu starten'); $fx = @($f.fixes)
+        }
         if ($keep -contains $id) { $kind = 'kept'; $f.kept = $true }
 
         $f.kind = $kind; $f.group = $grp; $f.stitle = $st; $f.swhy = $why; $f.todo = $todo

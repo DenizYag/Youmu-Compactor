@@ -65,7 +65,7 @@ function Get-CleanTargets {
 function Get-SystemSummary {
     $os = Get-CimInstance Win32_OperatingSystem
     $cs = Get-CimInstance Win32_ComputerSystem
-    $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $cpu = Get-CpuCached
     $gpu = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Basic|Remote|Virtual|Parsec|Meta' } | ForEach-Object Name) -join ', '
     $bb = Get-CimInstance Win32_BaseBoard
     $up = (Get-Date) - $os.LastBootUpTime
@@ -84,12 +84,13 @@ function Get-SystemSummary {
 
 # ================================================================ HARDWARE
 function Test-Cpu {
-    $c = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $c = Get-CpuCached
     $samples = 1..3 | ForEach-Object {
         (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
         Start-Sleep -Milliseconds 700
     }
     $load = [math]::Round(($samples | Measure-Object -Average).Average)
+    $Sync.Data.CpuLoad = $load
     $sev = 'ok'; $rec = ''
     if ($load -ge 85) { $sev = 'medium'; $rec = 'Hohe Dauerlast im Leerlauf. Unter »Leistung« die Prozesse mit der meisten CPU-Zeit prüfen.' }
     Add-Finding hardware cpu "Prozessor: $($c.Name.Trim())" $sev ("{0} Kerne / {1} Threads, Basistakt {2} MHz, aktuelle Last {3} %" -f $c.NumberOfCores, $c.NumberOfLogicalProcessors, $c.MaxClockSpeed, $load) $rec
@@ -101,7 +102,7 @@ function Test-Memory {
     $os = Get-CimInstance Win32_OperatingSystem
     $total = ($mods | Measure-Object Capacity -Sum).Sum
     $used = [math]::Round((1 - $os.FreePhysicalMemory / $os.TotalVisibleMemorySize) * 100)
-    $lines = $mods | ForEach-Object { '{0}: {1} GB {2} – Nenn {3} MHz, läuft mit {4} MHz' -f $_.DeviceLocator, ($_.Capacity / 1GB), ($_.PartNumber -replace '\s+$', ''), $_.Speed, $_.ConfiguredClockSpeed }
+    $lines = $mods | ForEach-Object { '{0}: {1} GB {2} – Nenn {3} MT/s, läuft mit {4} MT/s' -f $_.DeviceLocator, ($_.Capacity / 1GB), ($_.PartNumber -replace '\s+$', ''), $_.Speed, $_.ConfiguredClockSpeed }
     $sev = 'ok'; $rec = ''
     if ($total -lt 8GB) { $sev = 'high'; $rec = 'Weniger als 8 GB RAM – Aufrüsten bringt am meisten.' }
     elseif ($total -lt 16GB) { $sev = 'low'; $rec = '16 GB sind heute für Spiele empfehlenswert.' }
@@ -112,7 +113,7 @@ function Test-Memory {
 
     $slow = @($mods | Where-Object { $_.ConfiguredClockSpeed -and $_.Speed -and $_.ConfiguredClockSpeed -lt $_.Speed })
     if ($slow.Count) {
-        Add-Finding hardware ram-xmp 'RAM läuft unter Nenntakt (XMP/EXPO aus)' 'low' ("Nenntakt {0} MHz, aktuell {1} MHz." -f $slow[0].Speed, $slow[0].ConfiguredClockSpeed) 'Im BIOS XMP/EXPO aktivieren – außer du hast es wegen Instabilität bewusst abgeschaltet.'
+        Add-Finding hardware ram-xmp 'RAM läuft unter Nenntakt (XMP/EXPO aus)' 'low' ("Nenntakt {0} MT/s, aktuell {1} MT/s." -f $slow[0].Speed, $slow[0].ConfiguredClockSpeed) 'Im BIOS XMP/EXPO aktivieren – außer du hast es wegen Instabilität bewusst abgeschaltet.'
     }
     if (@($mods | Select-Object -ExpandProperty PartNumber -Unique).Count -gt 1) {
         Add-Finding hardware ram-mix 'Unterschiedliche RAM-Module gemischt' 'medium' (($mods | ForEach-Object PartNumber) -join ', ') 'Gemischte Kits sind oft instabil, besonders mit XMP. Gleiche Module verwenden.'
@@ -152,6 +153,7 @@ function Test-Disks {
             if ($rc.Temperature) {
                 $det += "Temperatur $($rc.Temperature) °C (max. bisher $($rc.TemperatureMax) °C)"
                 $lim = 55; if ($media -match 'SSD') { $lim = 70 }
+                $Sync.Data.DiskTemps = @($Sync.Data.DiskTemps | Where-Object { $_ }) + @(@{ Name = $name; T = [int]$rc.Temperature; Media = "$media" })
                 if ($rc.Temperature -ge $lim) { $issues.Add("zu warm ($($rc.Temperature) °C)"); & $bump 'medium' }
             }
             if ($null -ne $rc.Wear) {
@@ -262,7 +264,7 @@ function Get-VolumeMedia {
 function Test-Volumes {
     $media = Get-VolumeMedia
     $Sync.Data.Media = $media
-    foreach ($v in @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.Size -gt 1GB })) {
+    foreach ($v in @(Get-VolumeCached | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.Size -gt 1GB })) {
         $pct = [math]::Round($v.SizeRemaining / $v.Size * 100)
         $sev = 'ok'; $rec = ''
         if ($pct -lt 10) { $sev = 'critical' } elseif ($pct -lt 15) { $sev = 'high' } elseif ($pct -lt 20) { $sev = 'medium' }
@@ -275,7 +277,7 @@ function Test-Volumes {
 
 function Test-FileSystems {
     if (-not $script:IsAdmin) { Add-Finding storage fscheck 'Dateisystem-Prüfung übersprungen' 'info' 'Braucht Adminrechte.'; return }
-    foreach ($v in @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystem -eq 'NTFS' })) {
+    foreach ($v in @(Get-VolumeCached | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystem -eq 'NTFS' })) {
         Set-ScanProgress $Sync.Progress "Dateisystem $($v.DriveLetter): wird geprüft"
         try {
             $r = Repair-Volume -DriveLetter $v.DriveLetter -Scan -ErrorAction Stop
@@ -308,10 +310,10 @@ function Get-KnownFolders {
 }
 
 function Test-KnownFolders {
-    $cvol = Get-Volume -DriveLetter C
+    $cvol = Get-VolumeCached | Where-Object DriveLetter -eq 'C' | Select-Object -First 1
     $cFreePct = $cvol.SizeRemaining / $cvol.Size * 100
     $media = $Sync.Data.Media
-    $targets = @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveLetter -ne 'C' -and $_.DriveType -eq 'Fixed' -and $_.SizeRemaining -gt 30GB } |
+    $targets = @(Get-VolumeCached | Where-Object { $_.DriveLetter -and $_.DriveLetter -ne 'C' -and $_.DriveType -eq 'Fixed' -and $_.SizeRemaining -gt 30GB } |
         Sort-Object @{ e = { if ($media["$($_.DriveLetter)"].kind -match 'SSD') { 0 } else { 1 } } }, @{ e = 'SizeRemaining'; Descending = $true })
     foreach ($kf in @(Get-KnownFolders)) {
         $st = Get-DirStats $kf.Path
@@ -338,14 +340,14 @@ function Test-KnownFolders {
 function Test-Duplicates {
     $roots = @(@(Get-KnownFolders | ForEach-Object Path) + @("$env:USERPROFILE\OneDrive") | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique)
     # Zusätzlich Datenordner auf den anderen Laufwerken (ohne Spiele-/Systemordner)
-    foreach ($v in @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveLetter -ne 'C' -and $_.DriveType -eq 'Fixed' })) {
+    foreach ($v in @(Get-VolumeCached | Where-Object { $_.DriveLetter -and $_.DriveLetter -ne 'C' -and $_.DriveType -eq 'Fixed' })) {
         foreach ($d in @(Get-ChildItem "$($v.DriveLetter):\" -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '(?i)steam|games|spiele|epic|riot|xbox|blackdesert|origin|ubisoft|battle\.net|program|windows|\$|system volume|recovery|msocache|config\.msi|overwolf|curseforge|modrinth|minecraft|launcher|driver|amd|nvidia|intel' })) { $roots += $d.FullName }
     }
     $groups = [PcOpt.Fs]::Duplicates([string[]]$roots, 5MB)
     $dupes = New-Object System.Collections.Generic.List[object]
     $waste = [int64]0
     foreach ($g in $groups) {
-        $sorted = @($g.Paths | Sort-Object { (Get-Item -LiteralPath $_ -Force).CreationTime })
+        $sorted = @($g.Paths | Sort-Object { [IO.File]::GetCreationTime($_) })
         $dupes.Add([pscustomobject]@{ Keep = $sorted[0]; Remove = @($sorted | Select-Object -Skip 1); Bytes = $g.Bytes })
         $waste += $g.Bytes * ($sorted.Count - 1)
     }
@@ -353,7 +355,7 @@ function Test-Duplicates {
     if ($dupes.Count) {
         $sev = 'info'; if ($waste -gt 5GB) { $sev = 'medium' } elseif ($waste -gt 1GB) { $sev = 'low' }
         $det = ($dupes | Sort-Object Bytes -Descending | Select-Object -First 20 | ForEach-Object { "{0,9}  behalten: {1}`n           doppelt:  {2}" -f (Format-Bytes $_.Bytes), $_.Keep, ($_.Remove -join ' | ') }) -join "`n"
-        Add-Finding storage dupes ("{0} doppelte Dateien ({1} verschwendet)" -f $dupes.Count, (Format-Bytes $waste)) $sev $det 'Gleicher Inhalt (per Prüfsumme bestätigt). Die älteste Kopie bleibt, die anderen gehen in den Papierkorb.' @(New-Fix 'dupes-recycle' 'Duplikate in den Papierkorb' -Risk medium -Confirm -Note 'Landet im Papierkorb – wiederherstellbar.') $waste
+        Add-Finding storage dupes ("{0} doppelte Dateien ({1} verschwendet)" -f $dupes.Count, (Format-Bytes $waste)) $sev $det 'Gleicher Inhalt (per Prüfsumme bestätigt; Dateien über 2 GB per Stichprobe an Anfang, Mitte und Ende). Die älteste Kopie bleibt, die anderen gehen in den Papierkorb.' @(New-Fix 'dupes-recycle' 'Duplikate in den Papierkorb' -Risk medium -Confirm -Note 'Landet im Papierkorb – wiederherstellbar.') $waste
     } else { Add-Finding storage dupes 'Keine doppelten großen Dateien in deinen Daten' 'ok' }
     $wo = 'C:\Windows.old'
     if (Test-Path $wo) {
@@ -482,13 +484,15 @@ function Test-Performance {
 
     # Windows-Updates
     try {
-        # Suche in eigenem Thread mit Zeitlimit (hängt sonst, wenn Windows Update gerade arbeitet)
-        $ps = [PowerShell]::Create()
-        [void]$ps.AddScript({ $r = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher().Search('IsInstalled=0 and IsHidden=0'); foreach ($u in $r.Updates) { [pscustomobject]@{ Type = [int]$u.Type; Title = [string]$u.Title } } })
-        $h = $ps.BeginInvoke()
+        # Suche läuft seit Scan-Start in eigenem Thread (Start-WuSearch); hier mit Restzeit des Limits einsammeln
+        Start-WuSearch
+        $wu = $Sync.Data.Wu; $ps = $wu.PS; $h = $wu.H
         $limit = if (Test-ServicingBusy) { 30000 } else { 120000 }
-        if (-not $h.AsyncWaitHandle.WaitOne($limit)) { throw 'Windows Update antwortet nicht (vermutlich Neustart ausstehend).' }
-        $ups = @($ps.EndInvoke($h)); $ps.Dispose()
+        $rest = [Math]::Max(0, $limit - [int]$wu.T.ElapsedMilliseconds)
+        if (-not $h.AsyncWaitHandle.WaitOne($rest)) { try { $ps.BeginStop($null, $null) | Out-Null } catch {}; throw 'Windows Update antwortet nicht (vermutlich Neustart ausstehend oder Update läuft gerade).' }
+        $ups = @($ps.EndInvoke($h))
+        if ($ps.HadErrors -and -not $ups.Count) { $e = $ps.Streams.Error | Select-Object -First 1; $ps.Dispose(); throw "Windows-Update-Suche fehlgeschlagen: $e" }
+        $ps.Dispose()
         $sw = @($ups | Where-Object { $_.Type -eq 1 } | ForEach-Object Title)
         $dr = @($ups | Where-Object { $_.Type -eq 2 } | ForEach-Object Title)
         if ($sw.Count) {
@@ -679,12 +683,14 @@ function Test-Network {
         Add-Finding network wifi "WLAN-Signal: $s %" $sev '' $(if ($sev -ne 'ok') { 'Für Spiele LAN-Kabel nutzen oder Router näher stellen.' })
     }
     $gw = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1).NextHop
-    foreach ($t in @(@{ N = 'Router'; H = $gw }, @{ N = 'Internet (1.1.1.1)'; H = '1.1.1.1' }, @{ N = 'Internet (8.8.8.8)'; H = '8.8.8.8' })) {
-        if (-not $t.H) { continue }
-        $r = @(Test-Connection -ComputerName $t.H -Count 20 -ErrorAction SilentlyContinue)
-        $loss = [math]::Round((20 - $r.Count) / 20 * 100)
-        if (-not $r.Count) { Add-Finding network "ping-$($t.H)" "$($t.N): nicht erreichbar" 'medium' ''; continue }
-        $times = $r | ForEach-Object ResponseTime
+    # alle Ziele gleichzeitig, je 20 Pings im Abstand von 250 ms (vorher nacheinander mit 1 s Abstand: ~60 s)
+    $targets = @(@(@{ N = 'Router'; H = $gw }, @{ N = 'Internet (1.1.1.1)'; H = '1.1.1.1' }, @{ N = 'Internet (8.8.8.8)'; H = '8.8.8.8' }) | Where-Object { $_.H })
+    $pings = [PcOpt.Net]::PingMany([string[]]@($targets | ForEach-Object { [string]$_.H }), 20, 250, 1000)
+    for ($ti = 0; $ti -lt $targets.Count; $ti++) {
+        $t = $targets[$ti]
+        $times = @($pings[$ti])
+        $loss = [math]::Round((20 - $times.Count) / 20 * 100)
+        if (-not $times.Count) { Add-Finding network "ping-$($t.H)" "$($t.N): nicht erreichbar" 'medium' ''; continue }
         $avg = [math]::Round(($times | Measure-Object -Average).Average)
         $jit = [math]::Round((($times | Select-Object -Skip 1 | ForEach-Object -Begin { $p = $times[0] } -Process { [math]::Abs($_ - $p); $p = $_ }) | Measure-Object -Average).Average)
         $sev = 'ok'; $rec = ''
@@ -711,8 +717,8 @@ function Get-InstalledPrograms {
 }
 
 function Test-Software {
-    $progs = @(Get-InstalledPrograms)
-    $Sync.Data.Programs = $progs
+    $progs = @($Sync.Data.Programs)
+    if (-not $progs.Count) { $progs = @(Get-InstalledPrograms); $Sync.Data.Programs = $progs }
     $big = $progs | Where-Object EstimatedSize | Sort-Object EstimatedSize -Descending | Select-Object -First 15
     Add-Finding software progs "$($progs.Count) Programme installiert" 'info' (($big | ForEach-Object { '{0,9}  {1}{2}' -f (Format-Bytes ($_.EstimatedSize * 1KB)), $_.DisplayName, $(if ($_.InstallLocation) { "  ($($_.InstallLocation))" }) }) -join "`n") 'Die größten Programme. Was du nicht mehr nutzt, deinstallieren.' @(New-Fix 'open:ms-settings:appsfeatures' 'Apps-Einstellungen öffnen')
     foreach ($p in $progs | Where-Object { $_.DisplayName -match $script:Bloat }) {
@@ -819,7 +825,8 @@ function Test-Gaming {
     }
 
     # Anti-Cheat-Treiber
-    $drv = @(Get-CimInstance Win32_SystemDriver -ErrorAction SilentlyContinue | ForEach-Object Name)
+    Add-Type -AssemblyName System.ServiceProcess
+    $drv = @([System.ServiceProcess.ServiceController]::GetDevices() | ForEach-Object ServiceName)  # statt Win32_SystemDriver (~6 s)
     $ac = @()
     if ($drv -match '^vgk$') { $ac += 'Riot Vanguard (läuft immer ab Systemstart)' }
     if ($drv -match '^xhunter1$|xigncode') { $ac += 'XIGNCODE3 (z. B. Black Desert)' }
@@ -854,10 +861,10 @@ function Invoke-FullScan {
     $steps = @(
         @('Hardware>Systemübersicht', { Get-SystemSummary }),
         @('Hardware>Prozessor', { Test-Cpu }),
-        @('Hardware>Temperaturen', { Test-Sensors }),
         @('Hardware>Arbeitsspeicher', { Test-Memory }),
         @('Hardware>Laufwerks-Gesundheit', { Test-Disks }),
         @('Hardware>Grafikkarte', { Test-Gpu }),
+        @('Hardware>Sensoren', { Test-Sensors }),
         @('Hardware>Hardware-Fehler', { Test-HardwareEvents }),
         @('Hardware>Geräte', { Test-Devices }),
         @('Hardware>BIOS', { Test-Bios }),
@@ -889,6 +896,7 @@ function Invoke-FullScan {
         @('Stabilität>Gaming', { Test-Gaming })
     )
     Send-EngineLine ("@T|" + (($steps | ForEach-Object { $_[0] }) -join ";"))
+    try { Start-WuSearch } catch { Write-PcLog "Windows-Update-Suche: $($_.Exception.Message)" }
     for ($i = 0; $i -lt $steps.Count; $i++) {
         $name = $steps[$i][0]
         $Sync.Progress = [int]($i / $steps.Count * 100)

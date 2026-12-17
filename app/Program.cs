@@ -22,6 +22,12 @@ static class Program
             }
         }
         catch { }
+        // Icon aus dem Chibi-Gesicht (nur mit eingebettetem youmu.png): Youmu-Compactor --make-youmu-icon app\assets\youmu.ico
+        if (args.Length == 2 && args[0] == "--make-youmu-icon")
+        {
+            if (!YoumuArt.Has) { Console.Error.WriteLine("youmu.png nicht eingebettet"); Environment.Exit(2); }
+            IconArt.WriteIco(args[1], YoumuArt.RenderIcon); using var b = YoumuArt.RenderIcon(256); b.Save(Path.ChangeExtension(args[1], ".preview.png")); using var s16 = YoumuArt.RenderIcon(24); using var big = new Bitmap(s16, 96, 96); big.Save(Path.ChangeExtension(args[1], ".small.preview.png")); return; // Vorschau, überschreibt nie youmu.png
+        }
         if (args.Length == 2 && args[0] == "--make-icon") { IconArt.WriteIco(args[1]); using var b = IconArt.Render(256); b.Save(Path.ChangeExtension(args[1], ".png")); return; }
 
         // Ohne Adminrechte einmal neu starten und nachfragen (ablehnen = eingeschränkter Modus)
@@ -29,7 +35,7 @@ static class Program
         {
             try
             {
-                Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--elevated") { UseShellExecute = true, Verb = "runas" });
+                Process.Start(new ProcessStartInfo(Environment.ProcessPath!, string.Join(" ", args.Append("--elevated").Select(a => a.Contains(' ') ? $"\"{a}\"" : a))) { UseShellExecute = true, Verb = "runas" });
                 return;
             }
             catch { /* UAC abgelehnt */ }

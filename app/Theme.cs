@@ -3,17 +3,18 @@ using System.Drawing.Text;
 
 namespace YoumuCompactor;
 
-/// Neon-Designsystem: Farben, Schriften, Glow-Text, Formen, Steuerelemente.
+/// Designsystem im Youmu-Stil: Nachtblau, Silber, Geister-Jade, Kirschblüte; Kristallglas, Glow-Text, Steuerelemente.
 static class Theme
 {
-    public static readonly Color Bg = Color.FromArgb(9, 11, 24);
-    public static readonly Color Surface = Color.FromArgb(14, 18, 36);
-    public static readonly Color Surface2 = Color.FromArgb(20, 26, 50);
-    public static readonly Color Hover = Color.FromArgb(28, 36, 66);
-    public static readonly Color Line = Color.FromArgb(38, 48, 82);
+    public static readonly Color Bg = Color.FromArgb(9, 12, 27);          // Nachtblau
+    public static readonly Color Surface = Color.FromArgb(15, 20, 40);
+    public static readonly Color Surface2 = Color.FromArgb(22, 29, 56);
+    public static readonly Color Hover = Color.FromArgb(30, 39, 72);
+    public static readonly Color Line = Color.FromArgb(42, 53, 90);
     public static readonly Color Text = Color.FromArgb(238, 242, 252);
-    public static readonly Color Mute = Color.FromArgb(140, 150, 186);
-    public static readonly Color Dim = Color.FromArgb(84, 94, 128);
+    public static readonly Color Mute = Color.FromArgb(146, 156, 192);
+    public static readonly Color Dim = Color.FromArgb(86, 96, 132);
+    public static readonly Color Silver = Color.FromArgb(206, 214, 234); // Silberhaar / Klinge
 
     public static readonly Color Cyan = Color.FromArgb(110, 232, 196);   // Geister-Jade
     public static readonly Color Magenta = Color.FromArgb(255, 138, 188); // Kirschblüte
@@ -61,19 +62,16 @@ static class Theme
         }
         g.Restore(st);
     }
-    public static readonly Dictionary<string, Color> Sev = new()
-    {
-        ["ok"] = Lime, ["info"] = Mute, ["low"] = Violet, ["medium"] = Amber, ["high"] = Orange, ["critical"] = Red
-    };
-    public static readonly Dictionary<string, string> SevName = new()
-    {
-        ["critical"] = "KRITISCH", ["high"] = "HOCH", ["medium"] = "MITTEL", ["low"] = "GERING", ["info"] = "INFO", ["ok"] = "OK"
-    };
-
+    // Schriftliste nur einmal laden (vorher 4× InstalledFontCollection beim Start)
+    static HashSet<string> fonts;
     static string Pick(params string[] names)
     {
-        using var fc = new InstalledFontCollection();
-        foreach (var n in names) if (fc.Families.Any(f => f.Name.Equals(n, StringComparison.OrdinalIgnoreCase))) return n;
+        if (fonts == null)
+        {
+            using var fc = new InstalledFontCollection();
+            fonts = new HashSet<string>(fc.Families.Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
+        }
+        foreach (var n in names) if (fonts.Contains(n)) return n;
         return "Segoe UI";
     }
     public static readonly string UiFamily = Pick("Segoe UI Variable Text", "Segoe UI");
@@ -249,7 +247,7 @@ class NeonButton : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics; Theme.Hq(g);
-        g.Clear(Parent?.BackColor ?? Theme.Bg);
+        Deco.PaintBehind(this, g);
         var r = new RectangleF(3.5f, 3.5f, Width - 7, Height - 7);
         var acc = Enabled ? Accent : Theme.Dim;
         using var path = Theme.Round(r, 8);
@@ -281,45 +279,45 @@ class NeonButton : Control
     }
 }
 
-/// Umschalter (Ein/Aus) im Neon-Stil.
-class NeonToggle : Control
-{
-    bool on;
-    public bool Checked { get => on; set { on = value; Invalidate(); CheckedChanged?.Invoke(this, EventArgs.Empty); } }
-    public event EventHandler CheckedChanged;
-    public NeonToggle(string text) { Text = text; SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true); Cursor = Cursors.Hand; Height = 38; Font = Theme.Ui(9.5f); Width = TextRenderer.MeasureText(text, Font).Width + 64; }
-    protected override void OnClick(EventArgs e) { Checked = !Checked; base.OnClick(e); }
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        var g = e.Graphics; Theme.Hq(g); g.Clear(Parent?.BackColor ?? Theme.Bg);
-        var tr = new RectangleF(4, Height / 2f - 9, 36, 18);
-        using var p = Theme.Round(tr, 9);
-        using (var b = new SolidBrush(on ? Theme.A(Theme.Cyan, 70) : Theme.Surface2)) g.FillPath(b, p);
-        using (var pen = new Pen(on ? Theme.Cyan : Theme.Line, 1.2f)) g.DrawPath(pen, p);
-        var kx = on ? tr.Right - 16 : tr.X + 2;
-        using (var kb = new SolidBrush(on ? Theme.Cyan : Theme.Mute)) g.FillEllipse(kb, kx, tr.Y + 2, 14, 14);
-        Txt.Draw(g, Text, Font, new Rectangle(48, 0, Width - 48, Height), on ? Theme.Text : Theme.Mute, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
-    }
-}
-
 /// Eigener Dialog im App-Design statt Windows-MessageBox.
 class NeonDialog : Form
 {
-    public static bool Ask(IWin32Window owner, string title, string body, string yes = "OK", string no = "Abbrechen", Color? accent = null)
+    public static bool Ask(IWin32Window owner, string title, string body, string yes = "OK", string no = "Abbrechen", Color? accent = null, Mascot.Mood? youmu = Mascot.Mood.Normal)
     {
-        using var d = new NeonDialog(title, body, yes, no, accent ?? Theme.Cyan);
+        using var d = new NeonDialog(title, body, yes, no, accent ?? Theme.Cyan, youmu);
         return d.ShowDialog(owner) == DialogResult.OK;
     }
-    public static void Info(IWin32Window owner, string title, string body) => Ask(owner, title, body, "OK", null);
 
-    NeonDialog(string title, string body, string yes, string no, Color accent)
+    NeonDialog(string title, string body, string yes, string no, Color accent, Mascot.Mood? youmu)
     {
         FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
         BackColor = Theme.Surface; ForeColor = Theme.Text; Font = Theme.Ui(10f); KeyPreview = true;
         Padding = new Padding(28, 24, 28, 22);
         var bodyFont = Theme.Ui(10f);
         var sz = TextRenderer.MeasureText(body, bodyFont, new Size(520, 0), TextFormatFlags.WordBreak);
-        Width = 600; Height = Math.Min(720, sz.Height + 170);
+        Width = 600; Height = Math.Min(720, Math.Max(youmu != null ? 270 : 0, sz.Height + 170));
+        if (youmu != null)
+        {
+            // Youmu links neben dem Text (Bild des Nutzers bzw. Kristalle ohne Bild)
+            int sideW = (YoumuArt.Has ? 150 : 96) + 24, artW = sideW - 24; // 24 px Abstand zum Text
+            Width += sideW;
+            var side = new Panel { Dock = DockStyle.Left, Width = sideW, BackColor = Theme.Surface };
+            side.Paint += (_, e) =>
+            {
+                var g = e.Graphics; Theme.Hq(g);
+                Deco.Glow(g, new PointF(artW / 2f, side.Height - 40), artW * 0.8f, youmu == Mascot.Mood.Worried ? Theme.Amber : accent, 34);
+                var fig = YoumuArt.Figure(Math.Min(190, side.Height - 30), true, accent);
+                if (fig != null) g.DrawImageUnscaled(fig, (artW - fig.Width) / 2 + 6, side.Height - fig.Height + YoumuArt.Pad - 4);
+                else
+                {
+                    Deco.Crystal(g, new PointF(artW / 2f + 6, side.Height - 26), 120, 30, -8, accent, 110);
+                    Deco.Crystal(g, new PointF(artW / 2f + 32, side.Height - 22), 76, 22, 16, Theme.Magenta, 90);
+                }
+                if (youmu == Mascot.Mood.Happy) { Deco.Sparkle(g, new PointF(artW - 10, 30), 4, Theme.Cyan, 230); Deco.Sparkle(g, new PointF(artW - 28, 52), 2.6f, Theme.Magenta, 200); }
+                using var lp = new Pen(Theme.A(accent, 50)); g.DrawLine(lp, artW + 10, 24, artW + 10, side.Height - 24);
+            };
+            Controls.Add(side);
+        }
         var head = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Theme.Surface };
         head.Paint += (_, e) => { Theme.Hq(e.Graphics); using var f = Theme.Display(14f); Theme.GlowText(e.Graphics, title, f, accent, new PointF(0, 4), 5); };
         var txt = new TextBox { Text = body.Replace("\r\n", "\n").Replace("\n", "\r\n"), Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = sz.Height > 520 ? ScrollBars.Vertical : ScrollBars.None, TabStop = false };
@@ -330,6 +328,7 @@ class NeonDialog : Form
         bar.Controls.Add(by);
         if (no != null) { var bn = new NeonButton(no) { Width = 130, Margin = new Padding(0) }; bn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); }; bar.Controls.Add(bn); }
         Controls.Add(txt); Controls.Add(bar); Controls.Add(head);
+        foreach (Control c in Controls) if (c is Panel { Dock: DockStyle.Left } sp) { Controls.SetChildIndex(sp, Controls.Count - 1); Padding = new Padding(0, 24, 28, 22); }
         KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); } else if (e.KeyCode == Keys.Enter) { DialogResult = DialogResult.OK; Close(); } };
         Shown += (_, _) => by.Focus();
         Win.Round(this);

@@ -57,10 +57,11 @@ static class IconArt
     }
 
     /// Schreibt eine .ico-Datei mit PNG-Bildern in allen üblichen Größen.
-    public static void WriteIco(string path)
+    public static void WriteIco(string path, Func<int, Bitmap> render = null)
     {
         int[] sizes = { 16, 20, 24, 32, 40, 48, 64, 128, 256 };
-        var pngs = sizes.Select(sz => { using var b = Render(sz); using var ms = new MemoryStream(); b.Save(ms, ImageFormat.Png); return ms.ToArray(); }).ToList();
+        render ??= sz => Render(sz);
+        var pngs = sizes.Select(sz => { using var b = render(sz); using var ms = new MemoryStream(); b.Save(ms, ImageFormat.Png); return ms.ToArray(); }).ToList();
         using var fs = File.Create(path);
         using var w = new BinaryWriter(fs);
         w.Write((short)0); w.Write((short)1); w.Write((short)sizes.Length);

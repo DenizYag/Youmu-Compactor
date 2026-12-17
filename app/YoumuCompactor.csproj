@@ -19,6 +19,11 @@
     <NoWarn>$(NoWarn);WFO5001;WFO1000</NoWarn>
   </PropertyGroup>
 
+  <!-- Programm-Icon mit Youmus Gesicht, wenn aus dem eigenen Bild erzeugt (nicht im Repo, wie youmu.png) -->
+  <PropertyGroup Condition="Exists('assets\youmu.ico')">
+    <ApplicationIcon>assets\youmu.ico</ApplicationIcon>
+  </PropertyGroup>
+
   <ItemGroup>
     <EmbeddedResource Include="..\engine\*.ps1;..\engine\sensors.cs" LogicalName="engine\%(Filename)%(Extension)" />
     <Compile Include="..\engine\sensors.cs" Link="sensors.cs" />

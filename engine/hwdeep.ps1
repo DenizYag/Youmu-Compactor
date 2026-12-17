@@ -26,7 +26,7 @@ function Test-DeepHardware {
     if ($xmpOff.Count) { $Sync.Data.XmpHow = Get-BiosHow 'xmp' }
 
     # --- Virtualisierung (Emulatoren, WSL, Android-Apps)
-    $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $cpu = Get-CpuCached
     $hv = (Get-CimInstance Win32_ComputerSystem).HypervisorPresent
     if (-not $cpu.VirtualizationFirmwareEnabled -and -not $hv) {
         Add-Finding hardware bios-svm 'CPU-Virtualisierung ist im BIOS aus' 'low' '' ("Für Android-Emulatoren, Google Play Games, WSL und Sandbox nötig.`n" + (Get-BiosHow 'svm'))

@@ -18,12 +18,18 @@ class NavBar : PaintedControl
     public readonly List<Item> Items = new();
     public string Selected { get; set; }
     public Dictionary<string, string> Badges = new();
-    public string Footer { get; set; } = "";
     public event Action<string> Navigate;
     int hover = -1;
     const int Top0 = 20, ItemH = 46;
 
     public NavBar() { Dock = DockStyle.Left; Width = 216; BackColor = Theme.Bg; Cursor = Cursors.Hand; }
+
+    /// Maskottchen unten bekommt nur den Platz unter den Menüpunkten (überdeckt sonst »Protokoll«).
+    protected override void OnResize(EventArgs e)
+    {
+        foreach (Control c in Controls) if (c is Mascot m) m.Height = Math.Clamp(Height - (Top0 + Items.Count * ItemH + 20), 0, 380);
+        base.OnResize(e);
+    }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
@@ -36,6 +42,7 @@ class NavBar : PaintedControl
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics; Theme.Hq(g); g.Clear(Theme.Bg);
+        Deco.Glow(g, new PointF(Width, 0), 140, Theme.Cyan, 18);
         using var gf = Theme.Icon(13f);
         using var tf = Theme.Ui(10f);
         using var tfb = Theme.Ui(10f, FontStyle.Bold);
@@ -64,28 +71,24 @@ class NavBar : PaintedControl
                 Txt.Draw(g, badge, bf, Rectangle.Round(br), Theme.Magenta, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             }
         }
-        using var ff = Theme.Ui(8f);
-        Txt.Draw(g, Footer, ff, new Rectangle(24, Height - 54, Width - 36, 44), Theme.Dim, TextFormatFlags.WordBreak | TextFormatFlags.Bottom);
+        Deco.Divider(g, 20, Width - 20, Top0 + Items.Count * ItemH + 8, Theme.Cyan);
         using var lp = new Pen(Theme.Line); g.DrawLine(lp, Width - 1, 0, Width - 1, Height);
     }
 }
 
 /// Übersicht: Note, Schweregrade, Bereichs-Kacheln, System.
-class OverviewView : PaintedControl
+class OverviewView : PaintedControl, Deco.IBackdrop
 {
     public int Score = -1;
     public string Headline = "", When = "";
-    public int[] Counts = new int[4];
-    public long Freeable;
     public List<(string Label, string Value, string Sub, Color C)> Summary = new();
     public List<(string Key, string Name, int Score, int Issues)> Cats = new();
     public List<(string Glyph, string Text)> SysInfo = new();
     public List<int> History = new();
     public event Action<string> CategoryClicked;
-    public readonly NeonButton BtnScan = new("NEU SCANNEN") { Glyph = "\uE721", Height = 44 };
+    public readonly NeonButton BtnScan = new("VOLLSTÄNDIGER SCAN") { Glyph = "\uE721", Height = 44 };
     public readonly NeonButton BtnFix = new("PROBLEME BEHEBEN", true) { Glyph = "\uE90F", Height = 56 };
     public readonly NeonButton BtnTasks = new("AUFGABEN") { Glyph = "\uE762", Height = 44 };
-    public int FixCount;
     readonly List<(RectangleF R, string Key)> hits = new();
     int hoverTile = -1;
 
@@ -93,13 +96,19 @@ class OverviewView : PaintedControl
     {
         BtnFix.Font = Theme.Ui(11.5f, FontStyle.Bold);
         Controls.Add(BtnFix); Controls.Add(BtnTasks); Controls.Add(BtnScan);
-        Resize += (_, _) => { BtnFix.SetBounds(40, 386, 300, 58); BtnTasks.SetBounds(40, 450, 146, 46); BtnScan.SetBounds(194, 450, 146, 46); };
+        Resize += (_, _) => { BtnFix.SetBounds(40, 386, 300, 58); BtnTasks.SetBounds(40, 450, 118, 46); BtnScan.SetBounds(164, 450, 176, 46); };
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         int h = hits.FindIndex(x => x.R.Contains(e.Location));
-        if (h != hoverTile) { hoverTile = h; Cursor = h >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); }
+        if (h != hoverTile)
+        {
+            // nur die beiden betroffenen Kacheln neu zeichnen (nicht den ganzen Score-Ring mit Glow)
+            if (hoverTile >= 0 && hoverTile < hits.Count) Invalidate(Rectangle.Inflate(Rectangle.Ceiling(hits[hoverTile].R), 6, 6));
+            if (h >= 0) Invalidate(Rectangle.Inflate(Rectangle.Ceiling(hits[h].R), 6, 6));
+            hoverTile = h; Cursor = h >= 0 ? Cursors.Hand : Cursors.Default;
+        }
     }
     protected override void OnMouseClick(MouseEventArgs e)
     {
@@ -109,7 +118,7 @@ class OverviewView : PaintedControl
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        var g = e.Graphics; Theme.Hq(g); g.Clear(Theme.Bg); hits.Clear();
+        var g = e.Graphics; Theme.Hq(g); Deco.Backdrop(g, this); hits.Clear();
         // ---- Note
         var col = Score >= 0 ? Theme.ScoreColor(Score) : Theme.Dim;
         var rr = new RectangleF(70, 34, 240, 240);
@@ -136,6 +145,10 @@ class OverviewView : PaintedControl
         }
         using (var wf = Theme.Ui(9f))
             Txt.Draw(g, When, wf, new Rectangle(40, 336, 300, 40), Theme.Mute, TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak);
+        Deco.Divider(g, 40, 340, 376, Theme.Cyan);
+        // Kristall-Funkeln am Ring
+        Deco.Sparkle(g, new PointF(rr.Right + 4, rr.Y + 28), 4f, Theme.Magenta, 170);
+        Deco.Sparkle(g, new PointF(rr.X - 2, rr.Bottom - 30), 3f, Theme.Silver, 150);
 
         // Verlauf
         if (History.Count > 1)
@@ -155,6 +168,15 @@ class OverviewView : PaintedControl
         // ---- rechte Seite
         float x0 = 400, w = Width - x0 - 36;
         if (w < 300) return;
+        if (Score < 0)
+        {
+            EmptyState.Scene(g, new Rectangle((int)x0, 0, (int)w, Height), "WILLKOMMEN",
+                "Hi, ich bin Youmu! Klick links auf »Vollständiger Scan« – ich schau mir Hardware, Sensoren, Laufwerke, Treiber, Windows und BIOS an und sag dir in einfachen Worten, was zu tun ist. Ändern tu ich erst, wenn du es bestätigst.", Mascot.Mood.Happy);
+            return;
+        }
+        // Geister-Schimmer: blasse Silhouette der Figur im Hintergrund (Bild des Nutzers, eingefärbt)
+        if (YoumuArt.Figure(Math.Min(300, Height / 2), true, Theme.A(Theme.Cyan, 16), true) is { } ghost)
+            g.DrawImageUnscaled(ghost, Width - ghost.Width - 150, Height - ghost.Height + 20);
         // Einfache Zusammenfassung: was gefunden wurde, in Worten statt Schweregraden
         int tiles = Summary.Count;
         float tw = tiles > 0 ? (w - 14 * (tiles - 1)) / tiles : w;
@@ -173,6 +195,7 @@ class OverviewView : PaintedControl
             Txt.Draw(g, sub, sf, new Rectangle((int)r.X + 16, (int)r.Y + 68, (int)r.Width - 24, 18), Theme.Mute, TextFormatFlags.EndEllipsis);
         }
         using (var lf = Theme.Ui(8f, FontStyle.Bold)) Txt.Draw(g, "BEREICHE", lf, new Point((int)x0, 156), Theme.Mute);
+        Deco.Divider(g, x0 + 90, x0 + w, 164, Theme.Silver);
         int cols = w > 900 ? 4 : w > 620 ? 3 : 2;
         float cw = (w - 14 * (cols - 1)) / cols, ch = 96;
         for (int i = 0; i < Cats.Count; i++)
@@ -221,82 +244,6 @@ class OverviewView : PaintedControl
 
 }
 
-/// Filter-Chips (Bereiche).
-class ChipBar : PaintedControl
-{
-    public List<(string Key, string Text)> Chips = new();
-    public string Selected;
-    public event Action<string> Changed;
-    readonly List<(RectangleF R, string Key)> hits = new();
-    int hover = -1;
-    public ChipBar() { Height = 44; Dock = DockStyle.Top; }
-
-    protected override void OnMouseMove(MouseEventArgs e)
-    {
-        int h = hits.FindIndex(x => x.R.Contains(e.Location));
-        if (h != hover) { hover = h; Cursor = h >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); }
-    }
-    protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); }
-    protected override void OnMouseClick(MouseEventArgs e)
-    {
-        var h = hits.FindIndex(x => x.R.Contains(e.Location));
-        if (h >= 0) { Selected = hits[h].Key; Invalidate(); Changed?.Invoke(Selected); }
-    }
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        var g = e.Graphics; Theme.Hq(g); g.Clear(Theme.Bg); hits.Clear();
-        using var f = Theme.Ui(9f, FontStyle.Bold);
-        float x = 0;
-        foreach (var (key, text) in Chips)
-        {
-            var ts = TextRenderer.MeasureText(text, f);
-            var r = new RectangleF(x + 1, 6, ts.Width + 24, 30);
-            if (r.Right > Width) break;
-            bool sel = key == Selected, hv = hits.Count == hover;
-            using var p = Theme.Round(r, 15);
-            using (var b = new SolidBrush(sel ? Theme.A(Theme.Cyan, 36) : hv ? Theme.Hover : Theme.Surface)) g.FillPath(b, p);
-            using (var pen = new Pen(sel ? Theme.Cyan : Theme.Line, sel ? 1.3f : 1f)) g.DrawPath(pen, p);
-            Txt.Draw(g, text, f, Rectangle.Round(r), sel ? Theme.Cyan : Theme.Mute, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-            hits.Add((r, key));
-            x = r.Right + 8;
-        }
-    }
-}
-
-/// Kopf des Detailbereichs: Stufe, Titel (Neon), Empfehlung.
-class DetailHeader : PaintedControl
-{
-    public string Sev, Title, Rec;
-    public DetailHeader() { Dock = DockStyle.Top; Height = 92; }
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        var g = e.Graphics; Theme.Hq(g); g.Clear(Theme.Bg);
-        if (string.IsNullOrEmpty(Title))
-        {
-            using var ef = Theme.Ui(10f);
-            Txt.Draw(g, "Punkt auswählen", ef, new Point(2, 14), Theme.Dim);
-            return;
-        }
-        var c = Theme.Sev.GetValueOrDefault(Sev ?? "info", Theme.Mute);
-        using var sf = Theme.Ui(7.5f, FontStyle.Bold);
-        var sn = Theme.SevName.GetValueOrDefault(Sev ?? "", "");
-        var ss = TextRenderer.MeasureText(sn, sf);
-        var br = new RectangleF(1, 8, ss.Width + 12, 20);
-        using (var bp = Theme.Round(br, 10)) { using var bb = new SolidBrush(Theme.A(c, 36)); g.FillPath(bb, bp); using var pen = new Pen(Theme.A(c, 170)); g.DrawPath(pen, bp); }
-        Txt.Draw(g, sn, sf, Rectangle.Round(br), c, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-        using var tf = Theme.Display(13.5f);
-        var t = Title.Length > 110 ? Title[..110] + "…" : Title;
-        Theme.GlowText(g, t, tf, Sev == "ok" || Sev == "info" ? Theme.Text : c, new PointF(br.Right + 12, 7), 4);
-        if (!string.IsNullOrEmpty(Rec))
-        {
-            using var gf = Theme.Icon(11f);
-            Txt.Draw(g, "", gf, new Point(0, 44), Theme.Amber);
-            using var rf = Theme.Ui(9.5f);
-            Txt.Draw(g, Rec, rf, new Rectangle(24, 42, Width - 28, Height - 44), Theme.Text, TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
-        }
-    }
-}
-
 /// Kurzer Hinweis unten rechts, verschwindet von selbst.
 class Toast : PaintedControl
 {
@@ -321,23 +268,5 @@ class Toast : PaintedControl
         using (var db = new SolidBrush(accent)) g.FillEllipse(db, 20, Height / 2f - 5, 9, 9);
         using var f = Theme.Ui(10f, FontStyle.Bold);
         Txt.Draw(g, msg, f, new Rectangle(40, 0, Width - 50, Height - 2), Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-    }
-}
-
-/// Dunkles Kontextmenü.
-class DarkMenuRenderer : ToolStripProfessionalRenderer
-{
-    public DarkMenuRenderer() : base(new Colors()) { RoundedEdges = false; }
-    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) { e.TextColor = e.Item.Selected ? Theme.Cyan : Theme.Text; base.OnRenderItemText(e); }
-    class Colors : ProfessionalColorTable
-    {
-        public override Color ToolStripDropDownBackground => Theme.Surface2;
-        public override Color MenuItemSelected => Theme.Hover;
-        public override Color MenuItemBorder => Theme.A(Theme.Cyan, 120);
-        public override Color MenuBorder => Theme.Line;
-        public override Color ImageMarginGradientBegin => Theme.Surface2;
-        public override Color ImageMarginGradientMiddle => Theme.Surface2;
-        public override Color ImageMarginGradientEnd => Theme.Surface2;
-        public override Color SeparatorDark => Theme.Line;
     }
 }

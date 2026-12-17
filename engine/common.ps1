@@ -32,14 +32,30 @@ if (-not ('PcOpt.Fs' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace PcOpt {
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 4)]
+public struct FindData {
+    public uint Attr; public long Created; public long Accessed; public long Written;
+    public uint SizeHigh; public uint SizeLow; public uint R0; public uint R1;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string Alt;
+}
 public static class Native {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern uint GetCompressedFileSizeW(string lpFileName, out uint lpFileSizeHigh);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr FindFirstFileExW(string name, int level, out FindData data, int op, IntPtr filter, int flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool FindNextFileW(IntPtr h, out FindData data);
+    [DllImport("kernel32.dll")]
+    public static extern bool FindClose(IntPtr h);
 }
 public class BigFile { public string Path; public long Bytes; public DateTime Date; }
 public class TreeResult {
@@ -49,63 +65,153 @@ public class TreeResult {
 }
 public class DupGroup { public long Bytes; public List<string> Paths = new List<string>(); }
 
+public static class Net {
+    // Mehrere Ziele gleichzeitig anpingen; je Ziel Liste der Antwortzeiten (ms), verlorene Pakete fehlen
+    public static List<long>[] PingMany(string[] hosts, int count, int intervalMs, int timeoutMs) {
+        var res = new List<long>[hosts.Length];
+        var th = new Thread[hosts.Length];
+        for (int i = 0; i < hosts.Length; i++) {
+            int k = i; res[k] = new List<long>();
+            th[k] = new Thread(delegate() {
+                using (var p = new System.Net.NetworkInformation.Ping()) {
+                    for (int n = 0; n < count; n++) {
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        try { var r = p.Send(hosts[k], timeoutMs); if (r.Status == System.Net.NetworkInformation.IPStatus.Success) res[k].Add(r.RoundtripTime); } catch { }
+                        int rest = intervalMs - (int)sw.ElapsedMilliseconds; if (rest > 0 && n < count - 1) Thread.Sleep(rest);
+                    }
+                }
+            });
+            th[k].IsBackground = true; th[k].Start();
+        }
+        foreach (var t in th) t.Join();
+        return res;
+    }
+}
+
 public static class Fs {
-    public static long Alloc(FileInfo f) {
-        if ((f.Attributes & (FileAttributes.SparseFile | FileAttributes.Compressed)) != 0) {
-            uint hi; uint lo = Native.GetCompressedFileSizeW(f.FullName, out hi);
+    const uint ATTR_DIR = 0x10, ATTR_REPARSE = 0x400, ATTR_SPARSE = 0x200, ATTR_COMPRESSED = 0x800;
+
+    static long AllocRaw(string full, ref FindData fd) {
+        long len = ((long)fd.SizeHigh << 32) + fd.SizeLow;
+        if ((fd.Attr & (ATTR_SPARSE | ATTR_COMPRESSED)) != 0) {
+            uint hi; uint lo = Native.GetCompressedFileSizeW(full, out hi);
             if (lo != uint.MaxValue) return ((long)hi << 32) + lo;
         }
-        return f.Length;
+        return len;
     }
     static bool Skip(DirectoryInfo d) { return (d.Attributes & FileAttributes.ReparsePoint) != 0; }
+
+    // Schneller Ordner-Durchlauf (FindFirstFileEx, Basic-Info, Large-Fetch); Verknüpfungen werden nicht verfolgt
+    public delegate void FileFn(string dir, ref FindData fd);
+    static void ListDir(string dir, FileFn onFile, List<string> subdirs) {
+        string d = dir.EndsWith("\\") ? dir : dir + "\\";
+        string q = d.StartsWith("\\\\") ? d + "*" : "\\\\?\\" + d + "*";
+        FindData fd;
+        IntPtr h = Native.FindFirstFileExW(q, 1, out fd, 0, IntPtr.Zero, 2);
+        if (h == new IntPtr(-1)) return;
+        try {
+            do {
+                if ((fd.Attr & ATTR_DIR) != 0) {
+                    if (fd.Name == "." || fd.Name == ".." || (fd.Attr & ATTR_REPARSE) != 0) continue;
+                    if (subdirs != null) subdirs.Add(d + fd.Name);
+                } else if (onFile != null) onFile(d, ref fd);
+            } while (Native.FindNextFileW(h, out fd));
+        } finally { Native.FindClose(h); }
+    }
+    static DateTime FileTime(long ft) { try { return DateTime.FromFileTime(ft); } catch { return DateTime.MinValue; } }
+    static Regex Wild(string filter) {
+        if (string.IsNullOrEmpty(filter) || filter == "*" || filter == "*.*") return null;
+        return new Regex("^" + Regex.Escape(filter).Replace("\\*", ".*").Replace("\\?", ".") + "$", RegexOptions.IgnoreCase);
+    }
 
     // [Bytes, Dateien] eines Ordners, ohne Verknüpfungen zu folgen
     public static long[] Stats(string path, int minAgeDays, string filter) {
         long bytes = 0, files = 0;
         if (string.IsNullOrEmpty(path) || !Directory.Exists(path)) return new long[] { 0, 0 };
-        DateTime cut = DateTime.Now.AddDays(-minAgeDays);
+        long cut = DateTime.Now.AddDays(-minAgeDays).ToFileTime();
+        Regex rx = Wild(filter);
         var stack = new Stack<string>(); stack.Push(path);
+        var subs = new List<string>();
         while (stack.Count > 0) {
-            var d = new DirectoryInfo(stack.Pop());
-            try {
-                foreach (var f in d.EnumerateFiles(filter ?? "*")) {
-                    if (minAgeDays > 0 && f.LastWriteTime > cut) continue;
-                    bytes += Alloc(f); files++;
-                }
-            } catch { }
-            try { foreach (var s in d.EnumerateDirectories()) if (!Skip(s)) stack.Push(s.FullName); } catch { }
+            subs.Clear();
+            ListDir(stack.Pop(), delegate(string dir, ref FindData fd) {
+                if (minAgeDays > 0 && fd.Written > cut) return;
+                if (rx != null && !rx.IsMatch(fd.Name)) return;
+                bytes += AllocRaw(dir + fd.Name, ref fd); files++;
+            }, subs);
+            foreach (var s in subs) stack.Push(s);
         }
         return new long[] { bytes, files };
     }
 
-    // Ordnergrößen bis maxDepth unterhalb von root + Dateien über bigThreshold
-    public static TreeResult Tree(string root, int maxDepth, long bigThreshold) {
-        var r = new TreeResult();
-        var stack = new Stack<string>(); stack.Push(root);
-        string rootT = root.TrimEnd('\\');
-        while (stack.Count > 0) {
-            string dp = stack.Pop();
-            var d = new DirectoryInfo(dp);
-            long local = 0;
-            try {
-                foreach (var f in d.EnumerateFiles()) {
-                    long sz = Alloc(f); local += sz; r.Files++;
-                    if (sz >= bigThreshold) r.Big.Add(new BigFile { Path = f.FullName, Bytes = sz, Date = f.LastWriteTime });
+    struct Work { public int Root; public string Path; }
+
+    // Ordnergrößen bis maxDepth unterhalb mehrerer Wurzeln + Dateien über bigThreshold, mehrere Threads
+    public static TreeResult[] TreeMany(string[] roots, int maxDepth, long bigThreshold, int threads) {
+        int n = roots.Length;
+        var rootsT = new string[n];
+        for (int i = 0; i < n; i++) rootsT[i] = roots[i].TrimEnd('\\');
+        var queue = new ConcurrentStack<Work>();
+        int pending = n;
+        for (int i = 0; i < n; i++) queue.Push(new Work { Root = i, Path = roots[i] });
+        if (threads < 1) threads = 1;
+        var locals = new TreeResult[threads][];
+        var workers = new Thread[threads];
+        for (int t = 0; t < threads; t++) {
+            var mine = new TreeResult[n];
+            for (int i = 0; i < n; i++) mine[i] = new TreeResult();
+            locals[t] = mine;
+            workers[t] = new Thread(delegate() {
+                var subs = new List<string>();
+                var spin = new SpinWait();
+                while (true) {
+                    Work w;
+                    if (!queue.TryPop(out w)) {
+                        if (Volatile.Read(ref pending) == 0) return;
+                        spin.SpinOnce(); continue;
+                    }
+                    spin.Reset();
+                    try {
+                    var r = mine[w.Root];
+                    long local = 0;
+                    subs.Clear();
+                    ListDir(w.Path, delegate(string dir, ref FindData fd) {
+                        string full = dir + fd.Name;
+                        long sz = AllocRaw(full, ref fd); local += sz; r.Files++;
+                        if (sz >= bigThreshold) r.Big.Add(new BigFile { Path = full, Bytes = sz, Date = FileTime(fd.Written) });
+                    }, subs);
+                    if (local > 0) {
+                        r.Bytes += local;
+                        string rootT = rootsT[w.Root];
+                        string dp = w.Path.TrimEnd('\\');
+                        string rel = dp.Length > rootT.Length ? dp.Substring(rootT.Length + 1) : "";
+                        string[] parts = rel.Length > 0 ? rel.Split('\\') : new string[0];
+                        string key = rootT;
+                        for (int i = 0; i < parts.Length && i < maxDepth; i++) {
+                            key = key + "\\" + parts[i];
+                            long v; r.Sizes.TryGetValue(key, out v); r.Sizes[key] = v + local;
+                        }
+                    }
+                    foreach (var s in subs) { Interlocked.Increment(ref pending); queue.Push(new Work { Root = w.Root, Path = s }); }
+                    } catch { }
+                    finally { Interlocked.Decrement(ref pending); }
                 }
-            } catch { }
-            if (local > 0) {
-                r.Bytes += local;
-                string rel = dp.TrimEnd('\\').Length > rootT.Length ? dp.TrimEnd('\\').Substring(rootT.Length + 1) : "";
-                string[] parts = rel.Length > 0 ? rel.Split('\\') : new string[0];
-                string key = rootT;
-                for (int i = 0; i < parts.Length && i < maxDepth; i++) {
-                    key = key + "\\" + parts[i];
-                    long v; r.Sizes.TryGetValue(key, out v); r.Sizes[key] = v + local;
-                }
-            }
-            try { foreach (var s in d.EnumerateDirectories()) if (!Skip(s)) stack.Push(s.FullName); } catch { }
+            });
+            workers[t].IsBackground = true;
+            workers[t].Start();
         }
-        return r;
+        foreach (var th in workers) th.Join();
+        var res = new TreeResult[n];
+        for (int i = 0; i < n; i++) {
+            var m = new TreeResult();
+            for (int t = 0; t < threads; t++) {
+                var r = locals[t][i];
+                m.Files += r.Files; m.Bytes += r.Bytes; m.Big.AddRange(r.Big);
+                foreach (var kv in r.Sizes) { long v; m.Sizes.TryGetValue(kv.Key, out v); m.Sizes[kv.Key] = v + kv.Value; }
+            }
+            res[i] = m;
+        }
+        return res;
     }
 
     static string Sample(string path, long len) {
@@ -219,7 +325,23 @@ function New-Fix {
     @{ id = $Id; label = $Label; admin = [bool]$Admin; risk = $Risk; confirm = [bool]$Confirm; note = $Note; available = (-not $Admin -or $script:IsAdmin) }
 }
 
-function Get-AllocatedSize([IO.FileInfo]$F) { [PcOpt.Fs]::Alloc($F) }
+# Einmal pro Scan abfragen (Get-Volume ~1,3 s, Win32_Processor ~1,3 s – wurden mehrfach aufgerufen)
+function Get-VolumeCached {
+    if ($null -eq $Sync.Data.Volumes) { $Sync.Data.Volumes = @(Get-Volume -ErrorAction SilentlyContinue) }
+    $Sync.Data.Volumes
+}
+function Get-CpuCached {
+    if ($null -eq $Sync.Data.Cpu) { $Sync.Data.Cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 }
+    $Sync.Data.Cpu
+}
+
+# Windows-Update-Suche früh im Hintergrund starten, später mit Zeitlimit einsammeln
+function Start-WuSearch {
+    if ($Sync.Data.Wu) { return }
+    $ps = [PowerShell]::Create()
+    [void]$ps.AddScript({ $r = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher().Search('IsInstalled=0 and IsHidden=0'); foreach ($u in $r.Updates) { [pscustomobject]@{ Type = [int]$u.Type; Title = [string]$u.Title } } })
+    $Sync.Data.Wu = @{ PS = $ps; H = $ps.BeginInvoke(); T = [Diagnostics.Stopwatch]::StartNew() }
+}
 
 # Ordnergröße ohne Verknüpfungen zu folgen (schneller C#-Code)
 function Get-DirStats {

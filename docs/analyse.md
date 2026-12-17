@@ -1,0 +1,119 @@
+# Analyse Youmu Compactor (Dezember 2026)
+
+Die Analyse lief über App (`app/*.cs`) und Engine (`engine/*.ps1`), mit zwei Subagenten für die zwei Teile und eigenen Messungen. `[x]` heißt umgesetzt, `[ ]` heißt offen und mit Begründung.
+
+## Messbasis
+
+- Echte Scans mit Admin-Rechten (`reports/`): **390–522 s**.
+- Langsamste Schritte laut `timings.json`:
+
+  | Schritt | Dauer |
+  |---|---|
+  | Aufteilung | 215 s |
+  | Netzwerk | 64 s |
+  | Windows-Einstellungen | 28 s |
+  | Leistung & Updates | 24 s |
+  | Datenmüll | 17 s |
+  | Prozessor | 10 s |
+  | Duplikate | 8 s |
+
+- Vorher-Messung ohne Admin (die Engine direkt, gleiche Bedingungen wie die Nachher-Messung): **308 s**. Davon entfallen 134 s auf Aufteilung, 62 s auf Netzwerk und 21 s auf Windows-Einstellungen.
+- **Nachher**, gleiche Bedingungen: **121 s** nach den Performance-Änderungen, **86 s** im letzten Lauf mit der neuen Sensor-Diagnose (35 Prüfungen, 0 Fehler, 239 Funde, Cache teils warm). Die Funde sind bis auf schwankende Einzelfälle (`clean-wu-cache`) gleich, die Note bleibt 90.
+
+## P1: Performance (Scan-Dauer)
+
+- [x] **Aufteilung:** Jedes Laufwerk wurde einzeln und nur mit einem Thread vermessen (`DirectoryInfo`).
+  - Neu ist `PcOpt.Fs.TreeMany`. Es nutzt `FindFirstFileEx` mit Basic-Info und Large-Fetch und vermisst alle Laufwerke gleichzeitig mit mehreren Threads. Die Ergebnisse sind gleich (Dateizahl und Bytes geprüft).
+  - Die Worker sind mit try/finally abgesichert, damit ein Fehler nicht hängen bleibt.
+- [x] **`Get-MeaningfulDirs`:** Die Prüfung war O(n²) (`Where-Object` je Kandidat) und ist jetzt O(n) mit einer Hashtable.
+- [x] **`Get-DirStats`:** Läuft über denselben schnellen Win32-Durchlauf. Benutzerordner, die der Baum schon kennt, werden nicht ein zweites Mal gezählt.
+- [x] **Windows-Einstellungen:** Die Lizenzabfrage `SoftwareLicensingProduct ... LIKE` brauchte 21 s. Mit Filter auf ApplicationID und `PartialProductKey` braucht sie 0,1 s, das Ergebnis ist gleich.
+- [x] **Netzwerk:** Bisher liefen 3 × 20 Pings nacheinander, das dauerte etwa 60 s. Jetzt laufen alle Ziele gleichzeitig mit `System.Net.NetworkInformation.Ping` (`PcOpt.Net.PingMany`), weiterhin 20 Pings je Ziel, aber im Abstand von 250 ms statt 1 s. Die Auswertung (Mittel, Jitter, Verlust) ist unverändert.
+- [x] **`Get-Volume`:** Wurde 9× pro Scan aufgerufen, je etwa 1,3 s. Jetzt wird es einmal gecacht.
+- [x] **`Win32_Processor`:** Wurde 4× abgefragt und wird jetzt gecacht.
+- [x] **Gaming:** `Win32_SystemDriver` (5,8 s) ist ersetzt durch `ServiceController.GetDevices()` (Millisekunden, gleiche Namen).
+- [x] **Programme:** `Get-InstalledPrograms` lief doppelt. Jetzt wird `$Sync.Data.Programs` genutzt.
+- [x] **Duplikate:** Statt `Get-Item` pro Pfad wird `[IO.File]::GetCreationTime` verwendet.
+- [x] **Windows-Update-Suche:** Startet beim Scan-Start im Hintergrund und wird erst in „Leistung & Updates“ eingesammelt.
+- [ ] Netzwerk, DISM und winget komplett als Hintergrund-Kette. Das ist offen: DISM und winget wären möglich, aber dann würden Fortschritt und Abbruch unklarer. Das ist der nächste Schritt, falls der Scan noch schneller werden soll.
+- [ ] HDDs mit weniger Threads vermessen, um Seek-Thrashing zu vermeiden. Das ist offen, weil es ohne HDD im Testsystem nicht messbar war.
+
+## P1: Fehler (App)
+
+- [x] **Exit-Code:** Ein Scan galt auch dann als erfolgreich, wenn PowerShell abgebrochen war, und dann wurde ein alter `report.json` als neu angezeigt. Erfolg zählt jetzt nur, wenn die Engine `@D` gemeldet hat.
+- [x] **`BeginInvoke` nach dem Schließen des Fensters:** Das führte zum Absturz. Jetzt wird über `Post()` mit `IsDisposed`/`IsHandleCreated` geprüft.
+- [x] **Protokoll-Parser:** `@T`, `@S` oder `@L` ohne Inhalt warfen eine Ausnahme im UI-Thread. Jetzt wird die Länge geprüft.
+- [x] **Rückgängig:** Die alte `fixresults.json` zählte mit. Sie wird jetzt vorher gelöscht.
+- [x] **`report.json`:** Ein Ein-Element-Array aus PowerShell oder ein fehlender Schlüssel machte den ganzen Bericht unlesbar. Jetzt gibt es `Arr()`/`Int()`-Fallbacks, und die Daten werden erst nach vollständigem Lesen übernommen.
+- [x] **Verlauf:** Eine kaputte `scan-*.json` hat den ganzen Verlauf geleert. Jetzt wird nur diese Datei übersprungen.
+- [x] **Engine entpacken:** Das lief bei jedem Start ohne try, sodass der Start bei gesperrten Dateien abstürzte. Jetzt werden nur geänderte Dateien geschrieben und Fehler ins Protokoll übernommen.
+- [x] **`ids.json`/`undo-ids.json`:** Das Schreiben ist jetzt abgesichert.
+- [x] **Abbrechen-Dialog:** Endet der Prozess, während der Dialog offen ist, erscheint jetzt kein falsches „abgebrochen“ mehr.
+- [x] **UAC-Neustart:** Er verlor die Startargumente (`--scan` usw.). Sie werden jetzt weitergegeben.
+- [x] **`WM_NCHITTEST`:** Koordinaten ohne Vorzeichen machten das Größe-Ändern auf Monitoren links vom Hauptmonitor kaputt. Das ist behoben.
+- [x] **Klick auf eine Bereichs-Kachel:** Er öffnete nur „Aufgaben“. Jetzt springt er zur ersten Aufgabe des Bereichs.
+- [x] **Toast:** Wird jetzt bei Größenänderung neu positioniert.
+- [x] **Maskottchen:** Es überdeckte bei kleiner Fensterhöhe den Menüpunkt „Protokoll“. Die Höhe passt sich jetzt an.
+- [ ] DPI-Skalierung: Feste Pixel werden ab 125–150 % eng. Das ist offen und ein größerer Umbau aller Layouts mit eigenem Testaufwand.
+
+## P1: Fehler (Engine)
+
+- [x] **Ernste Funde verschwinden:** `Set-SimpleView` setzte zum Beispiel `dism`, `cpu-temp` und `stress` pauschal auf `info`. Damit fehlte bei „Systemabbild beschädigt“ oder 85 °C sowohl die Aufgabe als auch der Notenabzug. Ab Schweregrad *medium* bleiben sie jetzt Aufgaben.
+- [x] **Erzwungene Aufgabentypen ohne Prüfung des Schweregrads:** Betroffen waren `restore` (Wiederherstellungspunkt immer vorausgewählt), `secureboot`, `bdo-crc`, `dupes`, `updates`, `tw-security-autoplay` und `tw-comfort-storage-sense`. Bei *ok* oder *info* zählt jetzt der Schweregrad.
+- [x] **Zu weite Muster:** `^svc-` traf auch `svc-failed`/`svc-crash`. `^disk-\d+$` überschrieb „SOFORT sichern“ mit „Alte Festplatte“. Beides ist eingegrenzt.
+- [x] **Windows Update:** Ein Fehler im Runspace wurde als „Windows ist aktuell“ gemeldet. Jetzt wird `HadErrors` geprüft, und der Runspace wird nach einem Timeout gestoppt.
+- [x] **Duplikate über 2 GB:** Der Text sagte „per Prüfsumme bestätigt“, obwohl nur eine Stichprobe verglichen wurde. Der Text ist korrigiert.
+- [x] **RAM-Takt:** Die Einheit war „MHz“, richtig ist MT/s.
+- [x] **`Get-SpeedRank`:** Ein unbekanntes Medium galt als HDD, was zu einem falschen „Windows liegt auf HDD“ führte. Jetzt meldet nur ein erkanntes HDD diese Regel.
+- [ ] **Doppelte oder widersprüchliche Funde:** Betroffen sind `ram-single`, `ram-mix`/`ram-mixed`, `gpu-pcie`/`pcie-width`, die BIOS-Altersschwellen und die GPU-Treiberschwellen. Das ist offen, weil beim Zusammenlegen die Klartext-Schicht und die Rückgängig-IDs neu verknüpft werden müssen. Das gehört in einen eigenen Umbau.
+- [ ] **`C:` fest kodiert:** Statt `$env:SystemDrive` steht an mehreren Stellen `C:`. Offen, betrifft nur Systeme mit Windows nicht auf C:.
+- [ ] **Fixes ohne Undo-Eintrag:** Betroffen sind unter anderem `smb1-off`, `hags-on`, `powerplan`, `pagefile-auto` und `move-folder`. Offen, jede Änderung braucht einen eigenen Test auf echtem Admin-System.
+
+## P1: Vollständiger Scan = komplette Diagnose
+
+- [x] **Sensoren gehören zum Scan:** Der Schritt „Hardware › Sensoren“ (vorher „Temperaturen“, nur CPU) bewertet jetzt alle lesbaren Sensoren und erscheint als Bericht „Sensor-Check“ unter „Dein System“, wie BIOS und Treiber:
+  - CPU: Temperatur, Last, Takt, Leistung, Lüfter
+  - GPU (nvidia-smi bzw. HWiNFO): Temperatur, Hotspot, Last, Takt, Leistung, Lüfter, Grafikspeicher
+  - Arbeitsspeicher belegt, Laufwerkstemperaturen (SSD und HDD mit eigenen Grenzen), Gehäuselüfter
+  - Letzter Belastungstest, oder der Hinweis, dass noch keiner lief
+- [x] Kritische Werte bleiben eigene Aufgaben mit Notenabzug (`cpu-temp`, `cpu-fan`, `disk-hot-*`, `gpu-hotspot`, neu `gpu-temp` ab 83 °C, `stress`).
+- [x] Der Knopf heißt jetzt „Vollständiger Scan“, und Youmus Texte erklären, dass alles geprüft wird.
+- [ ] Ohne Adminrechte bleibt die CPU-Temperatur unlesbar. Der Bericht sagt das offen („nicht lesbar“) statt sie wegzulassen.
+
+## P2: Automatisierung
+
+- [x] **`game-hdd-*`/`game-c-*`:** Sie bieten jetzt die vorhandene Aktion „Spiel verschieben“ (Junction und Undo) statt nur „Ordner öffnen“.
+- [x] **BIOS-Aufgaben:** Es gibt die Aktion „Ins BIOS neu starten“ (`shutdown /r /fw`), mit Bestätigung im Dialog.
+- [ ] `media-ssd` → `move-folder`. Offen: Ein Fix mit Undo für Benutzerordner fehlt noch (siehe oben).
+- [ ] Neustart mit automatischem Neuscan (RunOnce). Offen: Das ist ein Eingriff in den Autostart und braucht eine eigene Bestätigung.
+
+## P2: Struktur
+
+- [x] **Tote Klassen und Felder entfernt:**
+  - Klassen: `ChipBar`, `DetailHeader`, `DarkMenuRenderer`, `NeonToggle`, `NeonDialog.Info`, `Theme.Sev`/`SevName`.
+  - Felder: `SevOrder`, `RiskName`, `selected`, `Counts`/`Freeable`/`FixCount`.
+  - Engine: `Get-AllocatedSize`, `Fs.Alloc(FileInfo)`, `Fs.Tree`.
+- [x] **Pfad `LocalAppData\YoumuCompactor`:** Stand 5× im Code. Jetzt gibt es dafür die eine Klasse `AppPaths`.
+- [x] **`MainForm.cs` aufgeteilt:** Die Datei ist jetzt eine partial class. `MainForm.Engine.cs` enthält Engine-Start und Protokoll, `MainForm.Youmu.cs` die Sprechtexte, `Models.cs` die Datensätze.
+- [x] **`Theme.Pick`:** Erzeugte 4× `InstalledFontCollection`. Jetzt wird das einmal gecacht, das beschleunigt den Start.
+- [ ] **`checks.ps1` aufteilen** (900 Zeilen) in `hardware.ps1`, `storage.ps1` und `system.ps1`. Offen: Das ist reines Verschieben ohne Nutzen für den Nutzer, und das Risiko liegt in der Lade-Reihenfolge. Es ist für den nächsten größeren Umbau vorgemerkt.
+
+## P2: Neuzeichnen
+
+- [x] **Maskottchen:** Der 40-ms-Timer lief immer, auch minimiert oder unsichtbar. Jetzt pausiert er. Der ganze Bereich wird neu gezeichnet, damit oben keine Blätter mehr „einfrieren“. Die Figur ist als vorberechnetes Bitmap gecacht.
+- [x] **ScanView:** Die ganze Seite wurde 25× pro Sekunde neu gezeichnet. Jetzt werden nur die laufenden Zeilen neu gezeichnet und der Kopf etwa 3× pro Sekunde.
+- [x] **Übersicht:** Hover zeichnete alles neu (Score-Ring mit Glow). Jetzt werden nur die beiden betroffenen Kacheln neu gezeichnet.
+- [x] **`TaskList`:** Die Abschnittszählung war O(n²) pro Frame. Jetzt wird sie einmal beim Layout berechnet.
+
+## Design (Youmu-Stil)
+
+- [x] **Durchgehender Kristall-Hintergrund:** Nachtblauer Verlauf mit Jade-, Kirschblüten- und Silber-Schimmer, Kristallgruppe, Geister-Wisps, Funkeln und Blütenblättern. Alles sind eigene Formen. Der Hintergrund wird je Größe einmal berechnet und gecacht.
+- [x] **Figur an mehr Stellen,** nur aus der Bilddatei des Nutzers (skaliert, gespiegelt, beschnitten, eingefärbt):
+  - Übersicht
+  - Scan-Seite (Avatar mit Kommentar zum laufenden Schritt)
+  - Leere Zustände (Scan, Aufgaben, Rückgängig)
+  - Bestätigungsdialog
+  - Fertig-Dialog und weitere Dialoge
+- [x] **Hintergrund durchgehend** auch auf Aufgaben, Sensoren und Rückgängig (Kopfleisten, Lücken und Karten zeigen den passenden Ausschnitt statt einer Fläche in Grundfarbe).
+- [x] **Programm-Icon und Logo** zeigen das Chibi-Gesicht (Ausschnitt aus `youmu.png`). Ohne Bild bleibt das bisherige Kristall-Icon.
+- [x] **Ohne `youmu.png`:** Alle Stellen zeigen Kristall-Deko statt der Figur, die App läuft unverändert.

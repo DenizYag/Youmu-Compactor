@@ -13,7 +13,7 @@ class ScanStep
 }
 
 /// Scan-Ansicht: Kopf mit Prozent/Restzeit, darunter abhakbare Checkliste in Gruppen-Karten.
-class ScanView : Control
+class ScanView : Control, Deco.IBackdrop
 {
     public List<ScanStep> Steps = new();
     public bool Running;
@@ -21,13 +21,14 @@ class ScanView : Control
     public string Mode = "scan";
     readonly System.Windows.Forms.Timer anim = new() { Interval = 40 };
     float spin;
-    int scrollY, contentH;
+    int scrollY, contentH, tick;
+    readonly List<Rectangle> live = new(); // Zeilen laufender Schritte: nur diese pro Frame neu zeichnen
     public readonly NeonButton BtnCancel = new("Abbrechen") { Width = 130, Glyph = "" };
 
-    static readonly string TimingFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YoumuCompactor", "timings.json");
+    static readonly string TimingFile = AppPaths.In("timings.json");
     static readonly Dictionary<string, double> Defaults = new()
     {
-        ["Aufteilung"] = 130000, ["Duplikate"] = 20000, ["Leistung & Updates"] = 40000, ["Netzwerk"] = 25000, ["Windows-Einstellungen"] = 30000,
+        ["Aufteilung"] = 25000, ["Duplikate"] = 8000, ["Leistung & Updates"] = 15000, ["Netzwerk"] = 9000, ["Windows-Einstellungen"] = 4000, ["Sensoren"] = 6000,
         ["Systemdateien"] = 60000, ["Datenmüll"] = 25000, ["Updates"] = 20000, ["Treiber"] = 6000, ["Programme"] = 8000, ["Ungenutzte Programme"] = 6000,
         ["Dateisysteme"] = 15000, ["Laufwerks-Gesundheit"] = 4000, ["Prozessor"] = 4000, ["Spiele"] = 4000, ["Dienste"] = 3000, ["Schutz"] = 6000, ["Programmliste"] = 3000
     };
@@ -37,7 +38,13 @@ class ScanView : Control
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         BackColor = Theme.Bg;
-        anim.Tick += (_, _) => { spin = (spin + 9) % 360; Invalidate(); };
+        anim.Tick += (_, _) =>
+        {
+            spin = (spin + 9) % 360;
+            if (++tick % 8 == 0) Invalidate(new Rectangle(0, 0, Width, Head));   // Kopf (Prozent, Zeiten) ~3×/s
+            foreach (var r in live) Invalidate(r);
+        };
+        BtnCancel.Visible = false; // nur während eines Laufs
         Controls.Add(BtnCancel);
         Resize += (_, _) => BtnCancel.Location = new Point(Width - BtnCancel.Width - 28, 30);
         try { timings = JsonSerializer.Deserialize<Dictionary<string, double>>(File.ReadAllText(TimingFile)) ?? new(); } catch { }
@@ -52,12 +59,12 @@ class ScanView : Control
         Start = DateTime.Now; Running = true; scrollY = 0; anim.Start(); BtnCancel.Visible = true; Invalidate();
     }
 
-    public void StepStart(int i) { if (i < Steps.Count) { Steps[i].State = 1; Steps[i].Started = DateTime.Now; EnsureVisible(i); } }
+    public void StepStart(int i) { if (i < Steps.Count) { Steps[i].State = 1; Steps[i].Started = DateTime.Now; EnsureVisible(i); Invalidate(); } }
 
     public void StepEnd(int i, double ms, bool ok)
     {
         if (i >= Steps.Count) return;
-        var s = Steps[i]; s.State = ok ? 2 : 3; s.ElapsedMs = ms;
+        var s = Steps[i]; s.State = ok ? 2 : 3; s.ElapsedMs = ms; Invalidate();
         timings[s.Name] = timings.TryGetValue(s.Name, out var old) ? old * 0.4 + ms * 0.6 : ms;
     }
 
@@ -127,11 +134,11 @@ class ScanView : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        var g = e.Graphics; Theme.Hq(g); g.Clear(Theme.Bg);
+        var g = e.Graphics; Theme.Hq(g); Deco.Backdrop(g, this);
+        live.Clear();
         if (Steps.Count == 0)
         {
-            using var f = Theme.Ui(11f);
-            Txt.Draw(g, "Kein Scan aktiv", f, ClientRectangle, Theme.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            EmptyState.Scene(g, ClientRectangle, "KEIN SCAN AKTIV", "Starte auf der Übersicht einen Scan – dann siehst du hier live, was ich gerade prüfe. Dauert nur ein paar Minuten.", Mascot.Mood.Normal);
             return;
         }
         var cards = Cards();
@@ -142,7 +149,7 @@ class ScanView : Control
         g.ResetClip();
 
         // Kopf
-        using (var hb = new SolidBrush(Theme.Bg)) g.FillRectangle(hb, 0, 0, Width, Head);
+        g.SetClip(new Rectangle(0, 0, Width, Head)); Deco.Backdrop(g, this); g.ResetClip();
         var (pct, remain) = Estimate();
         using var big = Theme.Display(40f);
         var ptxt = $"{(int)Math.Round(pct * 100)}%";
@@ -172,6 +179,15 @@ class ScanView : Control
         }
         Theme.Bar(g, new RectangleF(28, 102, Width - 56, 8), pct, Theme.Cyan, Theme.Magenta);
         var cur = Steps.FirstOrDefault(s => s.State == 1);
+        // Youmu kommentiert, was gerade passiert
+        float ax = px + 440, bx = ax + 70, bw = BtnCancel.Visible ? BtnCancel.Left - 18 - bx : Width - 28 - bx;
+        if (bw >= 220)
+        {
+            var mood = !Running ? (Steps.Any(s => s.State == 3) ? Mascot.Mood.Worried : Mascot.Mood.Happy) : Mascot.Mood.Busy;
+            YoumuArt.Avatar(g, new RectangleF(ax, 20, 56, 56), mood == Mascot.Mood.Worried ? Theme.Amber : Theme.Cyan);
+            using var cf2 = Theme.Ui(9f);
+            Deco.Bubble(g, new RectangleF(bx, 14, Math.Min(bw, 460), 70), Comment(cur), mood == Mascot.Mood.Worried ? Theme.Amber : Theme.Cyan, 'L', cf2);
+        }
         if (cur != null)
         {
             using var cf = Theme.Ui(9f);
@@ -186,14 +202,34 @@ class ScanView : Control
         }
     }
 
+    static readonly Dictionary<string, string> GroupLine = new()
+    {
+        ["Hardware"] = "Ich klopfe die Hardware ab – Prozessor, Sensoren, Arbeitsspeicher, Laufwerke und BIOS.",
+        ["Laufwerke"] = "Jetzt vermesse ich deine Laufwerke. Alle gleichzeitig – das geht schneller als früher!",
+        ["System"] = "Ich suche Datenmüll, Autostart-Ballast und unnötige Dienste.",
+        ["Sicherheit"] = "Virenschutz, Firewall, Netzwerk – ist alles gut abgesichert?",
+        ["Software"] = "Ich prüfe Programme, Treiber und Updates.",
+        ["Stabilität"] = "Zum Schluss: Systemdateien und Gaming-Einstellungen.",
+    };
+
+    string Comment(ScanStep cur)
+    {
+        if (!Running)
+        {
+            int err = Steps.Count(s => s.State == 3);
+            return Mode == "scan"
+                ? (err == 0 ? $"Fertig! {Steps.Count} Prüfungen in {Theme.Dur(Steps.Sum(s => s.ElapsedMs) / 1000)}." : $"Fertig – bei {err} Prüfung(en) hat es gehakt. Details im Protokoll.")
+                : (err == 0 ? "Alles erledigt!" : $"Erledigt – {err} Schritt(e) mit Fehler.");
+        }
+        if (cur == null) return Mode == "scan" ? "Gleich geht's los …" : "Ich lege los …";
+        if (Mode != "scan") return $"Ich erledige gerade: {cur.Group} › {cur.Name}";
+        return GroupLine.TryGetValue(cur.Group, out var l) ? l : $"Ich prüfe gerade: {cur.Name}";
+    }
+
     void DrawCard(Graphics g, string grp, RectangleF r, List<int> idx)
     {
         bool active = idx.Any(i => Steps[i].State == 1), allDone = idx.All(i => Steps[i].State >= 2);
-        using (var cp = Theme.Round(r, 12))
-        {
-            using var cb = new SolidBrush(Theme.Surface); g.FillPath(cb, cp);
-            using var pen = new Pen(active ? Theme.A(Theme.Cyan, 140) : Theme.Line, active ? 1.4f : 1f); g.DrawPath(pen, cp);
-        }
+        Theme.Glass(g, r, 12, active ? Theme.Cyan : allDone ? Theme.Lime : Theme.Mute, active);
         using var hf = Theme.Display(10.5f);
         var title = grp.ToUpperInvariant();
         if (active) Theme.GlowText(g, title, hf, Theme.Cyan, new PointF(r.X + 18, r.Y + 15), 4);
@@ -244,6 +280,7 @@ class ScanView : Control
             }
             else if (s.State == 1)
             {
+                live.Add(Rectangle.Intersect(new Rectangle((int)r.X + 10, (int)y, (int)r.Width - 20, RowH), new Rectangle(0, Head, Width, Height - Head)));
                 var frac = Math.Min(0.95, s.LiveMs / s.ExpectedMs);
                 var rem = Math.Max(1, (s.ExpectedMs - s.LiveMs) / 1000);
                 var t = s.LiveMs > s.ExpectedMs ? "gleich" : $"~{Theme.Dur(rem)}";

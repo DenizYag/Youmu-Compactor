@@ -30,6 +30,8 @@ class TaskList : PaintedControl
     public record Section(string Title, string Sub, Color Accent);
     public readonly List<object> Rows = new();
     public bool Locked, Compact;
+    public string EmptyTitle = "", EmptyBody = "";
+    public Mascot.Mood EmptyMood = Mascot.Mood.Normal;
     public event Action CheckedChanged;
     public event Action<TaskItem> KeepClicked, OpenClicked;
 
@@ -79,9 +81,12 @@ class TaskList : PaintedControl
         return h;
     }
 
+    readonly Dictionary<Section, int> secCount = new();
     void DoLayout()
     {
-        layout.Clear(); int y = 4;
+        layout.Clear(); secCount.Clear(); int y = 4;
+        Section cur = null;
+        foreach (var r in Rows) { if (r is Section sc) { cur = sc; secCount[sc] = 0; } else if (cur != null) secCount[cur]++; }
         foreach (var r in Rows)
         {
             if (r is Section s) { int h = SecH + (string.IsNullOrEmpty(s.Sub) ? 0 : 18); layout.Add((new RectangleF(0, y, Width - 14, h), r)); y += h; }
@@ -153,8 +158,10 @@ class TaskList : PaintedControl
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        var g = e.Graphics; Theme.Hq(g); g.Clear(BackColor);
+        var g = e.Graphics; Theme.Hq(g);
+        if (Compact) g.Clear(BackColor); else Deco.Backdrop(g, this);
         memberHits.Clear(); linkHits.Clear();
+        if (Rows.Count == 0 && !Compact && EmptyTitle.Length > 0) { EmptyState.Scene(g, ClientRectangle, EmptyTitle, EmptyBody, EmptyMood); return; }
         int tw = TextWidth;
         for (int i = 0; i < layout.Count; i++)
         {
@@ -164,7 +171,7 @@ class TaskList : PaintedControl
             if (row is Section s)
             {
                 using (var b = new SolidBrush(s.Accent)) g.FillRectangle(b, r.X + 2, r.Y + 22, 3, 14);
-                var cnt = Rows.SkipWhile(x => x != row).Skip(1).TakeWhile(x => x is TaskItem).Count();
+                var cnt = secCount.GetValueOrDefault(s);
                 Txt.Draw(g, s.Title, SecF, new Point((int)r.X + 12, (int)r.Y + 21), s.Accent);
                 Txt.Draw(g, cnt.ToString(), SecF, new Point((int)r.X + 14 + TextRenderer.MeasureText(s.Title, SecF).Width, (int)r.Y + 21), Theme.Dim);
                 if (!string.IsNullOrEmpty(s.Sub)) Txt.Draw(g, s.Sub, SubF, new Rectangle((int)r.X + 12, (int)r.Y + 40, (int)r.Width - 20, 18), Theme.Mute, TextFormatFlags.EndEllipsis);
@@ -290,7 +297,7 @@ class FixConfirm : Form
     readonly NeonButton go = new("Los geht's", true) { Width = 200, Glyph = "" };
     readonly List<TaskItem> items;
     readonly string footer;
-    readonly Panel head = new() { Dock = DockStyle.Top, Height = 84, BackColor = Theme.Surface };
+    readonly Panel head = new() { Dock = DockStyle.Top, Height = 112, BackColor = Theme.Surface };
 
     public static bool Ask(IWin32Window owner, List<TaskItem> items, string footer)
     {
@@ -308,12 +315,25 @@ class FixConfirm : Form
         this.items = items; this.footer = footer;
         FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
         BackColor = Theme.Surface; Font = Theme.Ui(10f); KeyPreview = true;
-        Size = new Size(860, 720); Padding = new Padding(26, 22, 26, 18);
+        Size = new Size(900, 740); Padding = new Padding(26, 18, 26, 18);
         list.BackColor = Theme.Surface;
         list.SetRows(items.Cast<object>());
         list.CheckedChanged += Refresh2;
-        head.Controls.Add(new Label { Text = "Haken weg = bleibt, wie es ist.  Klick auf eine Zeile zeigt die einzelnen Punkte.", ForeColor = Theme.Mute, Font = Theme.Ui(9.5f), Dock = DockStyle.Top, Height = 30 });
-        head.Controls.Add(new Label { Text = "DAS WIRD ERLEDIGT", ForeColor = Theme.Cyan, Font = Theme.Display(15f), Dock = DockStyle.Top, Height = 40 });
+        head.Paint += (_, e) =>
+        {
+            var g = e.Graphics; Theme.Hq(g);
+            using var tf = Theme.Display(15f);
+            Theme.GlowText(g, "DAS WIRD ERLEDIGT", tf, Theme.Cyan, new PointF(0, 8), 5);
+            // Youmu-Avatar rechts mit kurzer Sprechblase
+            var av = new RectangleF(head.Width - 92, 6, 84, 84);
+            YoumuArt.Avatar(g, av, Theme.Cyan);
+            Deco.Sparkle(g, new PointF(av.X - 6, av.Y + 10), 3.2f, Theme.Magenta, 200);
+            var br = new RectangleF(head.Width - 92 - 18 - 330, 10, 330, 70);
+            if (br.X > 300) Deco.Bubble(g, br, "Ich hab alles vorbereitet. Haken weg = bleibt, wie es ist.", Theme.Cyan, 'R');
+            using var sf = Theme.Ui(9.5f);
+            Txt.Draw(g, "Klick auf eine Zeile zeigt die einzelnen Punkte.", sf, new Rectangle(2, 50, (int)Math.Max(200, br.X - 20), 40), Theme.Mute, TextFormatFlags.WordBreak);
+            Deco.Divider(g, 0, head.Width, head.Height - 8, Theme.Cyan);
+        };
         var foot = new Panel { Dock = DockStyle.Bottom, Height = 110, BackColor = Theme.Surface };
         var note = new Label { Text = footer, ForeColor = Theme.Mute, Font = Theme.Ui(9f), Dock = DockStyle.Fill, Padding = new Padding(0, 10, 0, 0) };
         var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Surface };
