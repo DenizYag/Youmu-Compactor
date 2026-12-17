@@ -216,6 +216,7 @@ static class YoumuArt
 
     // ---------------------------------------------------------------- vorberechnete Figuren (mit Geister-Schimmer)
     static readonly Dictionary<(int H, bool Flip, int Glow, bool Ghost, int Pose, int Tint), Bitmap> cache = new();
+    static List<Bitmap> retiredFig = new();
     public const int Pad = 14;
 
     /// Figur in Höhe h als fertiges Bitmap (inkl. Pad Rand für den Schimmer). ghost = nur eingefärbte Silhouette,
@@ -226,7 +227,7 @@ static class YoumuArt
         if (p == null || h < 8) return null;
         var key = (h, flip, glow.ToArgb(), ghost, Poses.IndexOf(p), tint.ToArgb());
         if (cache.TryGetValue(key, out var bmp)) return bmp;
-        if (cache.Count > 40) { foreach (var b in cache.Values) b.Dispose(); cache.Clear(); }
+        if (cache.Count > 80) Deco.Retire(cache.Values, ref retiredFig, cache.Clear);
         var src = p.Body;
         int w = Math.Max(1, h * src.Width / src.Height);
         bmp = new Bitmap(w + Pad * 2, h + Pad * 2, PixelFormat.Format32bppPArgb);
@@ -380,6 +381,17 @@ static class Deco
     public const int SideStyle = 10;
 
     static readonly Dictionary<(int, int, int), Bitmap> bgCache = new();
+    static List<Bitmap> retiredBg = new();
+
+    /// Cache leeren, ohne Bilder sofort freizugeben: Ein Aufrufer im selben Zeichenvorgang kann das Bitmap noch
+    /// in der Hand haben (z. B. Maskottchen mit zwei Posen beim Überblenden). Freigegeben wird erst beim nächsten
+    /// Leeren – sonst wirft DrawImage »Ungültiger Parameter« und WinForms malt rote X.
+    public static void Retire(IEnumerable<Bitmap> current, ref List<Bitmap> retired, Action clear)
+    {
+        foreach (var b in retired) { try { b.Dispose(); } catch { } }
+        retired = current.ToList();
+        clear();
+    }
 
     /// Äußerstes Hintergrund-Element (Seite) über c finden, samt Versatz von c darin.
     static Control Root(Control c, out Point off)
@@ -421,7 +433,7 @@ static class Deco
         if (s.Width < 2 || s.Height < 2) return null;
         var key = (s.Width, s.Height, style);
         if (bgCache.TryGetValue(key, out var b)) return b;
-        if (bgCache.Count >= 10) { foreach (var x in bgCache.Values) x.Dispose(); bgCache.Clear(); }
+        if (bgCache.Count >= 10) Retire(bgCache.Values, ref retiredBg, bgCache.Clear);
         b = new Bitmap(s.Width, s.Height, PixelFormat.Format32bppPArgb);
         using (var g = Graphics.FromImage(b)) { if (style == SideStyle) PaintSide(g, s.Width, s.Height); else Paint(g, s.Width, s.Height, style); }
         bgCache[key] = b;
