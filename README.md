@@ -45,7 +45,7 @@ Daten, Berichte und Protokolle liegen unter `%LOCALAPPDATA%\YoumuCompactor` (Sca
 
 ### Figur (optional)
 
-Die Chibi-Bilder sind nicht im Repo (Fan-Art gehört ihren Zeichnern). Ohne sie läuft alles, statt der Figur gibt es Kristall-Deko. Eigene freigestellte PNGs:
+Die Chibi-Bilder sind nicht im Repo (Fan-Art gehört ihren Zeichnern) – nur das kleine Icon oben. Ohne sie läuft alles, statt der Figur gibt es Kristall-Deko. Eigene freigestellte PNGs:
 
 - beim Bauen eingebettet: `app/assets/youmu.png` (Hauptfigur), optional `youmu2.png`, `youmu-wow.png` (staunt), `youmu-hehe.png` (verschmitzt), `youmu-yes.png` (fröhlich)
 - ohne Neubauen: `%LOCALAPPDATA%\YoumuCompactor\mascot.png` bzw. bis zu 8 weitere Bilder in `%LOCALAPPDATA%\YoumuCompactor\figuren\`
