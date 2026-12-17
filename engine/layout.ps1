@@ -466,6 +466,8 @@ function Test-ProgramUpdates {
 #  - Dokumente/Bilder/Videos/Musik ziehen um, wenn das Windows-Laufwerk knapp ist und ein Datenlaufwerk existiert.
 $script:KindName = @{ 3 = 'NVMe-SSD'; 2 = 'SSD'; 1 = 'Festplatte (HDD)'; 0 = 'Datenlaufwerk' }
 $script:OldGameDays = 90
+$script:SysFreeGoal = 0.20      # Ziel: so viel Prozent sollen auf dem Windows-Laufwerk frei sein
+$script:BigAlwaysMove = 10GB    # so große Einzelstücke schlägt der Plan immer zum Auslagern vor
 
 function Get-ShortHash([string]$S) {
     $h = [Security.Cryptography.SHA256]::Create()
@@ -516,7 +518,11 @@ function Test-StoragePlan {
     if (-not $st.ContainsKey($sys)) { return }
     $kn = $script:KindName
     $pct = { param($d) $st[$d].Free / $st[$d].Size }
-    $sysTight = ((& $pct $sys) -lt 0.25) -or ($st[$sys].Free -lt 50GB)
+    # Ziel für das Windows-Laufwerk: mindestens 20 % frei, aber mindestens 40 GB (Updates, Auslagerungsdatei, SSD-Reserve);
+    # bei kleinen Laufwerken höchstens 30 % der Größe. Darunter macht der Plan Vorschläge, bis das Ziel erreicht ist.
+    $goal = [int64][math]::Min([math]::Max($script:SysFreeGoal * $st[$sys].Size, 40GB), 0.30 * $st[$sys].Size)
+    $need = { $st[$sys].Free -lt $goal }
+    $sysTight = & $need
     $sysFree = Format-Bytes $st[$sys].Free
     $hasData = @($st.Keys | Where-Object { $_ -ne $sys }).Count -gt 0
     $fast = @(3, 2, 0, 1); $archive = @(1, 0, 2, 3)
@@ -534,84 +540,7 @@ function Test-StoragePlan {
     $ids = New-Object System.Collections.Generic.List[string]
     $kfp = @{}; foreach ($kf in @(Get-KnownFolders)) { $kfp[$kf.Name] = $kf.Path.TrimEnd('\') }
 
-    # 1) Persönliche Ordner vom Windows-Laufwerk – nur Dokumente/Bilder/Videos/Musik, nur wenn es knapp ist
-    $kfPref = [ordered]@{ Videos = $archive; Musik = $archive; Bilder = $archive; Dokumente = @(2, 3, 0, 1) }
-    if ($sysTight -and $hasData) {
-        foreach ($kf in @(Get-KnownFolders | Where-Object { $kfPref.Contains($_.Name) -and $_.Path.Substring(0, 1).ToUpper() -eq $sys })) {
-            $s = Get-DirStats $kf.Path
-            if ($s.Bytes -lt 1GB) { continue }
-            $to = & $target $sys $s.Bytes $kfPref[$kf.Name]
-            if (-not $to) { continue }
-            & $move $sys $to $s.Bytes
-            $id = "plan-kf-$($kf.Name)"; $ids.Add($id)
-            $dest = "$($to):\$env:USERNAME"
-            $wo = if ($st[$to].Rank -eq 1) { '{0}: ({1}) – für Fotos, Videos und Musik reicht eine Festplatte völlig.' -f $to, $kn[1] } else { '{0}: ({1}) – genauso schnell wie bisher.' -f $to, $kn[$st[$to].Rank] }
-            Add-Finding storage $id ("»{0}« ({1}) nach {2}: verschieben" -f $kf.Name, (Format-Bytes $s.Bytes), $to) 'low' ("Pfad: {0}`n{1:N0} Dateien" -f $kf.Path, $s.Files) `
-            (& $why3 ('Das Windows-Laufwerk {0}: ist knapp ({1} frei) und sollte Windows und Programmen vorbehalten sein.' -f $sys, $sysFree) $wo 'Das Tool kopiert den Ordner, prüft die Kopie und stellt Windows um. Explorer, Speichern-Dialoge und Programme finden ihn danach automatisch am neuen Ort.') @(
-                New-Fix "move-folder:$($kf.Name)|$dest" ("Nach $dest\$($kf.Name) verschieben") -Risk medium -Note 'Kopiert alles, prüft die Kopie und stellt Windows um. Der Explorer startet dabei kurz neu.') $s.Bytes -Icon $kf.Path
-        }
-    }
-
-    # 2) Große Einzelstücke (auch auf Desktop und in Downloads) statt ganzer Benutzerordner
-    if ($sysTight -and $hasData) {
-        $prof = "$env:USERPROFILE".TrimEnd('\')
-        $gameRoots = @($Sync.Data.Games | ForEach-Object { $_.Path.ToLower() + '\' })
-        $extKind = @{}
-        foreach ($e in '.mp4', '.mkv', '.mov', '.avi', '.wmv', '.m2ts', '.mts', '.ts', '.webm', '.flv') { $extKind[$e] = 'Video' }
-        foreach ($e in '.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz') { $extKind[$e] = 'Archiv' }
-        foreach ($e in '.iso', '.img', '.vhd', '.vhdx', '.vmdk', '.wim', '.esd', '.dmg') { $extKind[$e] = 'Abbild' }
-        foreach ($e in '.exe', '.msi') { $extKind[$e] = 'Installer' }
-        $cand = New-Object System.Collections.Generic.List[object]
-        foreach ($b in @($Sync.Data.BigFiles)) {
-            $p = "$($b.Path)"
-            if (-not $p -or $p.Substring(0, 1).ToUpper() -ne $sys -or -not $p.StartsWith($prof + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
-            if ($p -match '(?i)\\AppData\\|\\OneDrive[^\\]*\\|\\\.') { continue }   # Programmdaten, Cloud-Ordner, Werkzeug-Ordner (.android, .gradle …)
-            $pl = $p.ToLower(); if (@($gameRoots | Where-Object { $pl.StartsWith($_) }).Count) { continue }
-            $ext = [IO.Path]::GetExtension($p).ToLower(); $k = $extKind[$ext]
-            if (-not $k) { continue }
-            if ($k -eq 'Installer' -and $b.Date -gt (Get-Date).AddDays(-30)) { continue }
-            # Auf dem Desktop liegt, woran man gerade arbeitet: in den letzten 30 Tagen Geändertes bleibt dort
-            if ($kfp.Desktop -and $p.StartsWith($kfp.Desktop + '\', [StringComparison]::OrdinalIgnoreCase) -and $b.Date -gt (Get-Date).AddDays(-30)) { continue }
-            # Alte Installer/Archive direkt in Downloads bietet »Downloads aufräumen« zum Löschen an – nicht doppelt
-            if ($kfp.Downloads -and $p.StartsWith($kfp.Downloads + '\', [StringComparison]::OrdinalIgnoreCase) -and $p.Substring($kfp.Downloads.Length + 1) -notmatch '\\' -and $ext -in '.exe', '.msi', '.iso', '.zip', '.rar', '.7z' -and $b.Date -lt (Get-Date).AddDays(-30)) { continue }
-            $cand.Add([pscustomobject]@{ Path = $p; Bytes = [int64]$b.Bytes; Kind = $k; Dir = $false })
-        }
-        if ($kfp.Desktop -and $kfp.Desktop.Substring(0, 1).ToUpper() -eq $sys) {
-            foreach ($d in @(Get-ChildItem -LiteralPath $kfp.Desktop -Directory -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })) {
-                if ($gameRoots -contains ($d.FullName.ToLower() + '\')) { continue }
-                if ($d.LastWriteTime -gt (Get-Date).AddDays(-30)) { continue }   # gerade in Benutzung
-                $s = Get-DirStats $d.FullName
-                if ($s.Bytes -ge 2GB) { $cand.Add([pscustomobject]@{ Path = $d.FullName; Bytes = [int64]$s.Bytes; Kind = 'Ordner'; Dir = $true }) }
-            }
-        }
-        $what = @{ Video = 'Ein großes Video'; Archiv = 'Ein großes Archiv'; Abbild = 'Ein Datenträger-Abbild (ISO/VM)'; Installer = 'Ein alter Installer'; Ordner = 'Ein großer Ordner' }
-        $n = 0
-        foreach ($c in @($cand | Sort-Object Bytes -Descending)) {
-            if ($n -ge 12) { break }
-            $cp = $c.Path
-            if (@($cand | Where-Object { $_.Dir -and $cp.StartsWith($_.Path + '\', [StringComparison]::OrdinalIgnoreCase) }).Count) { continue }
-            $to = & $target $sys $c.Bytes $(if ($c.Kind -eq 'Ordner') { @(2, 0, 1, 3) } else { $archive })
-            if (-not $to) { continue }
-            & $move $sys $to $c.Bytes
-            $origin = 'Sonstiges'; foreach ($k in $kfp.Keys) { if ($cp.StartsWith($kfp[$k] + '\', [StringComparison]::OrdinalIgnoreCase)) { $origin = $k } }
-            $destDir = "$($to):\Ausgelagert\$origin"
-            $id = 'big-' + (Get-ShortHash $cp); $ids.Add($id)
-            # Verknüpfung nur, wenn die Quelle auf dem Desktop liegt (dort sucht man das Element sichtbar) – sonst keine
-            $leaf = Split-Path $cp -Leaf
-            $onDesk = $origin -eq 'Desktop' -and (Split-Path $cp -Parent).TrimEnd('\') -ieq $kfp.Desktop   # wie Move-DataItem: nur direkt auf dem Desktop
-            $lnkTxt = if ($onDesk) { "Ja – »$leaf« bleibt als Verknüpfung auf dem Desktop, damit du es dort weiter findest." } else { "Nein – nicht nötig, außerhalb des Desktops sucht man es nicht per Blick. Du findest es unter $destDir." }
-            $was = 'Das Tool kopiert {0}, prüft die Kopie und löscht erst dann das Original. Verknüpfung: {1} Über »Rückgängig« zurückholbar.' -f $(if ($c.Dir) { 'den Ordner' } else { 'die Datei' }), $lnkTxt
-            $wo = if ($st[$to].Rank -eq 1) { '{0} ({1}) – für Dinge, die man selten öffnet, reicht eine Festplatte.' -f $destDir, $kn[1] } else { '{0} ({1}).' -f $destDir, $kn[$st[$to].Rank] }
-            $w = '{0} belegt Platz auf dem vollen Windows-Laufwerk {1}:.' -f $what[$c.Kind], $sys
-            $vonNach = "Von: {0}`nNach: {1}\{2}`nVerknüpfung: {3}" -f (Get-FriendlyPath $cp), $destDir, $leaf, $(if ($onDesk) { 'ja, auf dem Desktop' } else { 'keine' })
-            Add-Finding storage $id ('»{0}« ({1}) → {2}:' -f $leaf, (Format-Bytes $c.Bytes), $to) 'low' $vonNach (& $why3 $w $wo $was) @(
-                (New-Fix "move-item:$cp|$destDir" "Nach $destDir verschieben" -Risk medium -Note ('Von {0} nach {1}. {2}' -f (Get-FriendlyPath (Split-Path $cp)), $destDir, $(if ($onDesk) { 'Auf dem Desktop bleibt eine Verknüpfung.' } else { 'Keine Verknüpfung.' }))),
-                (New-Fix "open:$(Split-Path $cp)" 'Ordner öffnen')) $c.Bytes -Icon $cp
-            $n++
-        }
-    }
-
-    # 3) Spiele: selten gespielt → deinstallieren empfohlen; aktiv → aufs schnellste Nicht-System-Laufwerk
+    # 1) Spiele: selten gespielt → deinstallieren empfohlen; aktiv → aufs schnellste Nicht-System-Laufwerk
     foreach ($gm in @($Sync.Data.Games | Sort-Object Bytes -Descending)) {
         $from = $gm.Drive
         if (-not $st.ContainsKey($from) -or $gm.Bytes -lt 1GB) { continue }
@@ -655,7 +584,7 @@ function Test-StoragePlan {
         Add-Finding storage $id ('»{0}« ({1}) von {2}: nach {3}: verschieben' -f $gm.Name, $size, $from, $to) $sev $det (& $why3 $w $wo $was) $fx $gm.Bytes -Icon $gm.Icon
     }
 
-    # 4) Hängende Steam-Downloads
+    # 2) Hängende Steam-Downloads
     $names = @{}; foreach ($g in @($Sync.Data.Games)) { if ($g.AppId) { $names["$($g.AppId)"] = $g.Name } }
     $libs = @($Sync.Data.Games | Where-Object Launcher -eq 'Steam' | ForEach-Object { $_.Path -replace '\\steamapps\\common\\.*$', '' } | Select-Object -Unique)
     foreach ($lib in $libs) {
@@ -670,11 +599,102 @@ function Test-StoragePlan {
         }
     }
 
-    if (-not $ids.Count) { return }
+    # 3) Große Einzelstücke (auch auf Desktop und in Downloads) statt ganzer Benutzerordner – bis das Ziel erreicht ist,
+    #    sehr große Brocken (ab 10 GB) immer: große Datenmengen gehören nicht aufs Windows-Laufwerk
+    if ($hasData) {
+        $prof = "$env:USERPROFILE".TrimEnd('\')
+        $gameRoots = @($Sync.Data.Games | ForEach-Object { $_.Path.ToLower() + '\' })
+        $extKind = @{}
+        foreach ($e in '.mp4', '.mkv', '.mov', '.avi', '.wmv', '.m2ts', '.mts', '.ts', '.webm', '.flv') { $extKind[$e] = 'Video' }
+        foreach ($e in '.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz') { $extKind[$e] = 'Archiv' }
+        foreach ($e in '.iso', '.img', '.vhd', '.vhdx', '.vmdk', '.wim', '.esd', '.dmg') { $extKind[$e] = 'Abbild' }
+        foreach ($e in '.exe', '.msi') { $extKind[$e] = 'Installer' }
+        $cand = New-Object System.Collections.Generic.List[object]
+        foreach ($b in @($Sync.Data.BigFiles)) {
+            $p = "$($b.Path)"
+            if (-not $p -or $p.Substring(0, 1).ToUpper() -ne $sys -or -not $p.StartsWith($prof + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($p -match '(?i)\\AppData\\|\\OneDrive[^\\]*\\|\\\.') { continue }   # Programmdaten, Cloud-Ordner, Werkzeug-Ordner (.android, .gradle …)
+            $pl = $p.ToLower(); if (@($gameRoots | Where-Object { $pl.StartsWith($_) }).Count) { continue }
+            $ext = [IO.Path]::GetExtension($p).ToLower(); $k = $extKind[$ext]
+            if (-not $k) { continue }
+            if ($k -eq 'Installer' -and $b.Date -gt (Get-Date).AddDays(-30)) { continue }
+            # Auf dem Desktop liegt, woran man gerade arbeitet: in den letzten 30 Tagen Geändertes bleibt dort
+            if ($kfp.Desktop -and $p.StartsWith($kfp.Desktop + '\', [StringComparison]::OrdinalIgnoreCase) -and $b.Date -gt (Get-Date).AddDays(-30)) { continue }
+            # Alte Installer/Archive direkt in Downloads bietet »Downloads aufräumen« zum Löschen an – nicht doppelt
+            if ($kfp.Downloads -and $p.StartsWith($kfp.Downloads + '\', [StringComparison]::OrdinalIgnoreCase) -and $p.Substring($kfp.Downloads.Length + 1) -notmatch '\\' -and $ext -in '.exe', '.msi', '.iso', '.zip', '.rar', '.7z' -and $b.Date -lt (Get-Date).AddDays(-30)) { continue }
+            $cand.Add([pscustomobject]@{ Path = $p; Bytes = [int64]$b.Bytes; Kind = $k; Dir = $false })
+        }
+        if ($kfp.Desktop -and $kfp.Desktop.Substring(0, 1).ToUpper() -eq $sys) {
+            foreach ($d in @(Get-ChildItem -LiteralPath $kfp.Desktop -Directory -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })) {
+                if ($gameRoots -contains ($d.FullName.ToLower() + '\')) { continue }
+                if ($d.LastWriteTime -gt (Get-Date).AddDays(-30)) { continue }   # gerade in Benutzung
+                $s = Get-DirStats $d.FullName
+                if ($s.Bytes -ge 2GB) { $cand.Add([pscustomobject]@{ Path = $d.FullName; Bytes = [int64]$s.Bytes; Kind = 'Ordner'; Dir = $true }) }
+            }
+        }
+        $what = @{ Video = 'Ein großes Video'; Archiv = 'Ein großes Archiv'; Abbild = 'Ein Datenträger-Abbild (ISO/VM)'; Installer = 'Ein alter Installer'; Ordner = 'Ein großer Ordner' }
+        $n = 0
+        foreach ($c in @($cand | Sort-Object Bytes -Descending)) {
+            if ($n -ge 12) { break }
+            if (-not (& $need) -and $c.Bytes -lt $script:BigAlwaysMove) { continue }   # Ziel erreicht: nur noch sehr große Brocken vorschlagen
+            $cp = $c.Path
+            if (@($cand | Where-Object { $_.Dir -and $cp.StartsWith($_.Path + '\', [StringComparison]::OrdinalIgnoreCase) }).Count) { continue }
+            $to = & $target $sys $c.Bytes $(if ($c.Kind -eq 'Ordner') { @(2, 0, 1, 3) } else { $archive })
+            if (-not $to) { continue }
+            & $move $sys $to $c.Bytes
+            $origin = 'Sonstiges'; foreach ($k in $kfp.Keys) { if ($cp.StartsWith($kfp[$k] + '\', [StringComparison]::OrdinalIgnoreCase)) { $origin = $k } }
+            $destDir = "$($to):\Ausgelagert\$origin"
+            $id = 'big-' + (Get-ShortHash $cp); $ids.Add($id)
+            # Verknüpfung nur, wenn die Quelle auf dem Desktop liegt (dort sucht man das Element sichtbar) – sonst keine
+            $leaf = Split-Path $cp -Leaf
+            $onDesk = $origin -eq 'Desktop' -and (Split-Path $cp -Parent).TrimEnd('\') -ieq $kfp.Desktop   # wie Move-DataItem: nur direkt auf dem Desktop
+            $lnkTxt = if ($onDesk) { "Ja – »$leaf« bleibt als Verknüpfung auf dem Desktop, damit du es dort weiter findest." } else { "Nein – nicht nötig, außerhalb des Desktops sucht man es nicht per Blick. Du findest es unter $destDir." }
+            $was = 'Das Tool kopiert {0}, prüft die Kopie und löscht erst dann das Original. Verknüpfung: {1} Über »Rückgängig« zurückholbar.' -f $(if ($c.Dir) { 'den Ordner' } else { 'die Datei' }), $lnkTxt
+            $wo = if ($st[$to].Rank -eq 1) { '{0} ({1}) – für Dinge, die man selten öffnet, reicht eine Festplatte.' -f $destDir, $kn[1] } else { '{0} ({1}).' -f $destDir, $kn[$st[$to].Rank] }
+            $w = '{0} belegt Platz auf dem vollen Windows-Laufwerk {1}:.' -f $what[$c.Kind], $sys
+            $vonNach = "Von: {0}`nNach: {1}\{2}`nVerknüpfung: {3}" -f (Get-FriendlyPath $cp), $destDir, $leaf, $(if ($onDesk) { 'ja, auf dem Desktop' } else { 'keine' })
+            Add-Finding storage $id ('»{0}« ({1}) → {2}:' -f $leaf, (Format-Bytes $c.Bytes), $to) 'low' $vonNach (& $why3 $w $wo $was) @(
+                (New-Fix "move-item:$cp|$destDir" "Nach $destDir verschieben" -Risk medium -Note ('Von {0} nach {1}. {2}' -f (Get-FriendlyPath (Split-Path $cp)), $destDir, $(if ($onDesk) { 'Auf dem Desktop bleibt eine Verknüpfung.' } else { 'Keine Verknüpfung.' }))),
+                (New-Fix "open:$(Split-Path $cp)" 'Ordner öffnen')) $c.Bytes -Icon $cp
+            $n++
+        }
+    }
+
+    # 4) Ganze persönliche Ordner (Dokumente/Bilder/Videos/Musik) – nur, wenn Spiele und Einzelstücke für das Ziel nicht reichen
+    $kfPref = [ordered]@{ Videos = $archive; Musik = $archive; Bilder = $archive; Dokumente = @(2, 3, 0, 1) }
+    if ($hasData -and (& $need)) {
+        foreach ($kf in @(Get-KnownFolders | Where-Object { $kfPref.Contains($_.Name) -and $_.Path.Substring(0, 1).ToUpper() -eq $sys })) {
+            if (-not (& $need)) { break }
+            $s = Get-DirStats $kf.Path
+            if ($s.Bytes -lt 1GB) { continue }
+            $to = & $target $sys $s.Bytes $kfPref[$kf.Name]
+            if (-not $to) { continue }
+            & $move $sys $to $s.Bytes
+            $id = "plan-kf-$($kf.Name)"; $ids.Add($id)
+            $dest = "$($to):\$env:USERNAME"
+            $wo = if ($st[$to].Rank -eq 1) { '{0}: ({1}) – für Fotos, Videos und Musik reicht eine Festplatte völlig.' -f $to, $kn[1] } else { '{0}: ({1}) – genauso schnell wie bisher.' -f $to, $kn[$st[$to].Rank] }
+            Add-Finding storage $id ("»{0}« ({1}) nach {2}: verschieben" -f $kf.Name, (Format-Bytes $s.Bytes), $to) 'low' ("Pfad: {0}`n{1:N0} Dateien" -f $kf.Path, $s.Files) `
+            (& $why3 ('Das Windows-Laufwerk {0}: ist knapp ({1} frei) und sollte Windows und Programmen vorbehalten sein.' -f $sys, $sysFree) $wo 'Das Tool kopiert den Ordner, prüft die Kopie und stellt Windows um. Explorer, Speichern-Dialoge und Programme finden ihn danach automatisch am neuen Ort.') @(
+                New-Fix "move-folder:$($kf.Name)|$dest" ("Nach $dest\$($kf.Name) verschieben") -Risk medium -Note 'Kopiert alles, prüft die Kopie und stellt Windows um. Der Explorer startet dabei kurz neu.') $s.Bytes -Icon $kf.Path
+        }
+    }
+
+    # Ziel-Bilanz für das Windows-Laufwerk
+    $sz = $st[$sys].Size; $p0 = [math]::Round(100 * $st[$sys].Start / $sz); $p1 = [math]::Round(100 * $st[$sys].Free / $sz)
+    $goalTxt = 'Ziel für {0}: mindestens {1} frei ({2} % – darunter werden SSDs langsamer und Windows-Updates können scheitern).' -f $sys, (Format-Bytes $goal), [math]::Round(100 * $goal / $sz)
+    $short = $goal - $st[$sys].Free
+    $more = 'Weitere Möglichkeiten: Datenmüll löschen, ungenutzte Programme deinstallieren, selten gespielte Spiele entfernen, Ruhezustand ausschalten (spart so viel wie der Arbeitsspeicher groß ist)' + $(if ($hasData) { '.' } else { ' – oder ein zweites Laufwerk einbauen, auf das Spiele und große Daten umziehen können.' })
+    if (-not $ids.Count) {
+        if ($short -le 0) { return }
+        Add-Finding storage plan ('{0}: hat nur {1} % frei – Ziel sind {2} %' -f $sys, $p0, [math]::Round(100 * $goal / $sz)) $(if ($p0 -lt 10) { 'high' } else { 'medium' }) ("{0}`nJetzt: {1} frei ({2} %). Es fehlen {3}." -f $goalTxt, (Format-Bytes $st[$sys].Start), $p0, (Format-Bytes $short)) $more
+        return
+    }
     $Sync.Data.PlanIds = @($ids)
     $lines = foreach ($k in ($st.Keys | Sort-Object)) {
         '{0}:  {1,-16} {2,9} frei  →  {3,9} frei{4}' -f $k, $kn[$st[$k].Rank], (Format-Bytes $st[$k].Start), (Format-Bytes $st[$k].Free), $(if ($k -eq $sys) { '  (Windows)' } else { '' })
     }
     $gain = (($st.Values | Where-Object { $_.Free -gt $_.Start } | ForEach-Object { $_.Free - $_.Start }) | Measure-Object -Sum).Sum
-    Add-Finding storage plan ("Speicher-Plan: {0} Schritte, {1} frei geräumt" -f $ids.Count, (Format-Bytes $gain)) 'info' ($lines -join "`n") 'Windows-Laufwerk entlasten, Spiele aufs schnellste freie Laufwerk, Selten-Genutztes auf die Festplatte.'
+    $reach = if ($short -le 0) { 'Mit allen Schritten ist das Ziel erreicht.' } else { 'Mit allen Schritten fehlen noch {0}. {1}' -f (Format-Bytes $short), $more }
+    $det = "{0}`n{1}: jetzt {2} frei ({3} %) → nach dem Plan {4} frei ({5} %). {6}`n`n{7}" -f $goalTxt, $sys, (Format-Bytes $st[$sys].Start), $p0, (Format-Bytes $st[$sys].Free), $p1, $reach, ($lines -join "`n")
+    Add-Finding storage plan ("Speicher-Plan: {0} Schritte, {1} frei geräumt – {2}: kommt auf {3} % frei (Ziel {4} %)" -f $ids.Count, (Format-Bytes $gain), $sys, $p1, [math]::Round(100 * $goal / $sz)) 'info' $det 'Reihenfolge: zuerst Spiele vom Windows-Laufwerk, dann große Einzeldateien, ganze Ordner nur, wenn es sonst nicht reicht. Windows und normale Programme bleiben auf C: – dort sind sie am schnellsten und Updates funktionieren zuverlässig.'
 }

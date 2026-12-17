@@ -187,3 +187,14 @@ Anlass: Ein echter Admin-Lauf dauerte 38 min, angekündigt waren 3 min. Dazu kam
   - Die App zeigt das Feld `packages` noch nicht einzeln an; die Gründe stehen in der Meldung.
   - Ein übersprungenes Windows Update kann im Hintergrund weiterlaufen.
   - Ein übersprungener Umzug kann eine Teilkopie am Ziel lassen; das Original bleibt erhalten.
+
+### Nachtrag Runde 4: Ziel für das Windows-Laufwerk
+
+- [x] **Ziel 20 % frei auf C:** (mindestens 40 GB, bei kleinen Laufwerken höchstens 30 %), `$script:SysFreeGoal` in `layout.ps1`. Unter 15–20 % werden SSDs langsamer und Windows-Updates können scheitern.
+- [x] **Speicher-Plan arbeitet auf das Ziel hin**, in dieser Reihenfolge:
+  1. Spiele vom Windows-Laufwerk (immer).
+  2. Hängende Steam-Downloads.
+  3. Große Einzeldateien, bis das Ziel erreicht ist; Brocken ab 10 GB immer (`$script:BigAlwaysMove`).
+  4. Ganze Benutzerordner nur, wenn es danach noch nicht reicht.
+- [x] Der Plan zeigt den Stand jetzt, nach dem Plan und das Ziel („C: kommt auf 24 % frei (Ziel 20 %)“) und nennt weitere Möglichkeiten, falls es nicht reicht. Liegt C: unter dem Ziel und gibt es nichts zu verschieben, kommt ein eigener Fund mit Tipps.
+- Grundsatz: Windows und normale Programme bleiben auf C:, Spiele und große Datenmengen kommen auf andere Laufwerke.
