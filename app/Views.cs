@@ -182,19 +182,19 @@ class OverviewView : PaintedControl, Deco.IBackdrop
         for (int i = 0; i < tiles; i++)
         {
             var (label, value, sub, c) = Summary[i];
-            var r = new RectangleF(x0 + i * (tw + 14), 40, tw, 92);
+            var r = new RectangleF(x0 + i * (tw + 14), 34, tw, 108);
             bool any = value != "0" && value != "–";
             Card(g, r, any ? Theme.A(c, 90) : Theme.Line);
             using var lf = Theme.Ui(8f, FontStyle.Bold);
-            Txt.Draw(g, label, lf, new Point((int)r.X + 16, (int)r.Y + 14), Theme.Mute);
+            Txt.Draw(g, label, lf, new Point((int)r.X + 16, (int)r.Y + 13), Theme.Mute);
             using var vf = Theme.Display(value.Length > 4 ? 19f : 24f);
-            if (any) Theme.GlowText(g, value, vf, c, new PointF(r.X + 18, r.Y + 34), 6);
-            else Txt.Draw(g, "✓", vf, new Point((int)r.X + 15, (int)r.Y + 34), Theme.Lime);
+            if (any) Theme.GlowText(g, value, vf, c, new PointF(r.X + 18, r.Y + 33), 6);
+            else Txt.Draw(g, "✓", vf, new Point((int)r.X + 15, (int)r.Y + 33), Theme.Lime);
             using var sf = Theme.Ui(8.5f);
-            Txt.Draw(g, sub, sf, new Rectangle((int)r.X + 16, (int)r.Y + 68, (int)r.Width - 24, 18), Theme.Mute, TextFormatFlags.EndEllipsis);
+            Txt.Draw(g, sub, sf, new Rectangle((int)r.X + 16, (int)r.Y + 80, (int)r.Width - 24, 18), Theme.Mute, TextFormatFlags.EndEllipsis);
         }
-        using (var lf = Theme.Ui(8f, FontStyle.Bold)) Txt.Draw(g, "BEREICHE", lf, new Point((int)x0, 156), Theme.Mute);
-        Deco.Divider(g, x0 + 90, x0 + w, 164, Theme.Silver);
+        using (var lf = Theme.Ui(8f, FontStyle.Bold)) Txt.Draw(g, "BEREICHE", lf, new Point((int)x0, 152), Theme.Mute);
+        Deco.Divider(g, x0 + 90, x0 + w, 160, Theme.Silver);
         int cols = w > 900 ? 4 : w > 620 ? 3 : 2;
         float cw = (w - 14 * (cols - 1)) / cols, ch = 96;
         for (int i = 0; i < Cats.Count; i++)
