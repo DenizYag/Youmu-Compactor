@@ -4,5 +4,6 @@ dist/
 *.user
 .vs/
 app/assets/youmu.png
+app/assets/youmu2.png
 app/assets/youmu.ico
 app/assets/*.preview.png

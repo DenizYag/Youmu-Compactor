@@ -288,13 +288,13 @@ public partial class MainForm : Form
         var chosen = tasks.Where(t => t.WillRun).ToList();
         if (busy || chosen.Count == 0) return;
         var sb = new StringBuilder();
-        if (chosen.Any(t => t.Kind == "plan")) sb.Append("Verschieben dauert je nach Größe einige Minuten – betroffene Spiele solange nicht starten. ");
-        if (chosen.Any(t => t.Active.Any(m => m.Pick.StartsWith("uninstall:")))) sb.Append("Deinstallationen laufen still, wo möglich. ");
+        if (chosen.Any(t => t.Kind == "plan" || t.Active.Any(m => t.PickOf(m).StartsWith("move-")))) sb.Append("Verschieben dauert je nach Größe einige Minuten – betroffene Spiele solange nicht starten. ");
+        if (chosen.Any(t => t.Active.Any(m => t.PickOf(m).StartsWith("uninstall:")))) sb.Append("Deinstallationen laufen still, wo möglich. ");
         sb.Append(Program.IsAdmin ? "Vorher wird ein Wiederherstellungspunkt erstellt; alles Wichtige lässt sich unter »Rückgängig« zurücksetzen." : "Ohne Adminrechte werden nur die Punkte erledigt, die keine brauchen.");
         if (!FixConfirm.Ask(this, chosen, sb.ToString())) { UpdateFixButton(); return; }
         chosen = chosen.Where(t => t.WillRun).ToList();
         UpdateFixButton();
-        var steps = chosen.SelectMany(t => t.Active.Select(m => (Id: m.Pick, Label: $"{t.Title}>{(t.Members.Count > 1 ? m.STitle : "Ausführen")}"))).GroupBy(x => x.Id).Select(g => g.First()).ToList();
+        var steps = chosen.SelectMany(t => t.Active.Select(m => (Id: t.PickOf(m), Label: $"{t.Title}>{(t.Members.Count > 1 ? m.STitle : "Ausführen")}"))).GroupBy(x => x.Id).Select(g => g.First()).ToList();
         try { File.WriteAllText(Path.Combine(WorkDir, "ids.json"), JsonSerializer.Serialize(steps.Select(x => x.Id)), new UTF8Encoding(false)); }
         catch (Exception ex) { toast.Show("Konnte Auswahl nicht speichern: " + ex.Message, Theme.Red); return; }
         try { File.Delete(Path.Combine(WorkDir, "fixresults.json")); } catch { }
@@ -346,6 +346,7 @@ public partial class MainForm : Form
                 {
                     Kind = kind, Group = Str(f, "group"), STitle = Str(f, "stitle") is { Length: > 0 } st ? st : Str(f, "title"),
                     SWhy = Str(f, "swhy") is { Length: > 0 } sw ? sw : Str(f, "rec"), Todo = Str(f, "todo"), Pick = pick, DefOff = f.TryGetProperty("defoff", out var dof) && dof.ValueKind == JsonValueKind.True,
+                    Icon = Str(f, "icon"), Sub = Str(f, "sub"),
                     Ready = f.TryGetProperty("ready", out var rd) ? rd.ValueKind == JsonValueKind.True : fixes.Any(x => x.Id == pick && x.Available)
                 };
             }).ToList();
@@ -451,35 +452,24 @@ public partial class MainForm : Form
                 gt.Members.Add(f); gt.Bytes += f.Bytes;
                 continue;
             }
-            var t = new TaskItem { Key = f.Id, Title = f.STitle.Length > 0 ? f.STitle : f.Title, Why = f.SWhy.Length > 0 ? f.SWhy : f.Rec, Todo = f.Todo, Kind = kind, Bytes = f.Bytes };
+            var t = new TaskItem { Key = f.Id, Title = f.STitle.Length > 0 ? f.STitle : f.Title, Why = f.SWhy.Length > 0 ? f.SWhy : f.Rec, Todo = f.Todo, Kind = kind, Bytes = f.Bytes, Sub = f.Sub };
             t.Members.Add(f); list.Add(t);
         }
         // Bündel mit nur einem Punkt: dessen eigenen Titel zeigen
         foreach (var t in list.Where(t => t.Key.StartsWith("grp:") && t.Members.Count == 1)) { t.Title = t.Members[0].STitle; }
         foreach (var t in list)
         {
-            if (prev.TryGetValue(t.Key, out var o)) { t.Checked = o.Checked && t.Checkable; t.Expanded = o.Expanded; foreach (var x in o.Off) t.Off.Add(x); }
+            if (prev.TryGetValue(t.Key, out var o)) { t.Checked = o.Checked && t.Checkable; t.Expanded = o.Expanded; foreach (var x in o.Off) t.Off.Add(x); foreach (var c in o.Choice) t.Choice[c.Key] = c.Value; }
             else { t.Checked = t.Checkable && t.Kind is "auto" or "plan"; foreach (var m in t.Members.Where(m => m.DefOff)) t.Off.Add(m.Id); if (t.Checked && !t.Active.Any()) t.Checked = false; }
         }
         tasks = list.OrderBy(t => Array.IndexOf(KindOrder, t.Kind)).ThenByDescending(t => t.Kind == "ask" ? t.Bytes : 0).ThenByDescending(t => t.Members.Count).ToList();
         RefreshTaskStatus();
 
-        var rows = new List<object>();
-        void Sec(string kind, string title, string sub, Color c)
-        {
-            var items = tasks.Where(t => t.Kind == kind).ToList();
-            if (items.Count == 0) return;
-            rows.Add(new TaskList.Section(title, sub, c)); rows.AddRange(items);
-        }
-        Sec("auto", "ERLEDIGE ICH FÜR DICH", "", Theme.Cyan);
-        Sec("plan", "SPEICHER NEU ORDNEN", planSub, Theme.Violet);
-        Sec("ask", "DEINE ENTSCHEIDUNG", "Nur anhaken, was du wirklich willst.", Theme.Magenta);
-        Sec("manual", "SELBST ERLEDIGEN", "Das kann das Programm nicht für dich machen – hier steht, wie es geht.", Theme.Amber);
-        Sec("report", "DEIN SYSTEM", "Ausgelesene Werte zum Nachschauen – aufklappen.", Theme.Lime);
-        Sec("kept", "BEHALTEN", "Wird nicht mehr vorgeschlagen.", Theme.Dim);
+        // nach Kategorien gruppiert (Reihenfolge nach Wichtigkeit), je Kategorie »alle auswählen«
+        var rows = TaskList.Grouped(tasks, k => cats.TryGetValue(k, out var cv) ? cv.Name : "", planSub);
         taskList.EmptyTitle = overall < 0 ? "NOCH KEIN SCAN" : "ALLES ERLEDIGT";
         taskList.EmptyBody = overall < 0
-            ? "Sobald ich deinen PC gescannt hab, stehen hier alle Aufgaben – sortiert nach »erledige ich«, »deine Entscheidung« und »selbst machen«."
+            ? "Sobald ich deinen PC gescannt hab, stehen hier alle Aufgaben – sortiert nach Bereichen wie Sicherheit, Datenmüll und Speicher."
             : "Ich hab nichts mehr gefunden, das ich für dich tun kann. Schau ab und zu wieder vorbei – ein Scan im Monat reicht.";
         taskList.EmptyMood = overall < 0 ? Mascot.Mood.Normal : Mascot.Mood.Happy;
         taskList.SetRows(rows);

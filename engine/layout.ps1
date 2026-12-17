@@ -7,6 +7,40 @@ function Get-SpeedRank([string]$Letter) {
     switch ($m.kind) { 'NVMe-SSD' { 3 } 'SSD' { 2 } 'HDD' { 1 } default { 0 } }
 }
 
+# Buchstabe des Windows-Laufwerks (nie fest »C«)
+function Get-SysLetter { "$env:SystemDrive".Substring(0, 1).ToUpper() }
+
+# ---------------------------------------------------------------- Symbole für die App
+# DisplayIcon/Befehlszeile → Pfad einer vorhandenen exe/ico (ohne »,Index« und Anführungszeichen)
+function Resolve-IconPath([string]$Raw) {
+    if (-not $Raw) { return '' }
+    $p = [Environment]::ExpandEnvironmentVariables($Raw.Trim())
+    if ($p.StartsWith('"')) { $i = $p.IndexOf('"', 1); if ($i -gt 1) { $p = $p.Substring(1, $i - 1) } }
+    $p = ($p -replace ',\s*-?\d+\s*$', '').Trim().Trim('"')
+    if (-not $p -or $p -match '(?i)\\(msiexec|rundll32|cmd|powershell)\.exe$') { return '' }
+    if (Test-Path -LiteralPath $p -PathType Leaf -ErrorAction SilentlyContinue) { return $p }
+    ''
+}
+
+# Haupt-exe eines Programm-/Spielordners: größte exe ohne Installer/Updater/Hilfsprogramme
+function Get-MainExe([string]$Dir, [int]$Depth = 3) {
+    if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container -ErrorAction SilentlyContinue)) { return $null }
+    $skip = '(?i)unins|setup|install|update|crash|report|redist|dxsetup|helper|elevat|service|cef|bugsplat|7z|ffmpeg|anti-?cheat|battleye|prereq|dotnet|directx|benchmark|uploader|repair|patcher|webhelper|notification|vc_'
+    Get-ChildItem -LiteralPath $Dir -Filter *.exe -Recurse -Depth $Depth -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notmatch $skip } | Select-Object -First 300 | Sort-Object Length -Descending | Select-Object -First 1
+}
+
+# Symbol eines installierten Programms: DisplayIcon, sonst Haupt-exe im Installationsordner, sonst Deinstaller
+function Get-ProgramIcon($P) {
+    if (-not $P) { return '' }
+    $i = Resolve-IconPath "$($P.DisplayIcon)"; if ($i) { return $i }
+    $loc = "$($P.InstallLocation)".Trim().Trim('"')
+    if ($loc) { $e = Get-MainExe $loc 1; if ($e) { return $e.FullName } }
+    $u = "$($P.UninstallString)"
+    if ($u -and $u -notmatch '(?i)msiexec') { return (Resolve-IconPath $u) }
+    ''
+}
+
 # Wann wurde welche exe zuletzt gestartet? (Prefetch = alle Programme, braucht Admin; UserAssist = per Explorer gestartete)
 function ConvertFrom-Rot13([string]$S) {
     $sb = New-Object Text.StringBuilder $S.Length
@@ -65,21 +99,42 @@ function Get-Games {
     $games = New-Object System.Collections.Generic.List[object]
     $seen = @{}
     $Sync.Data.SteamLast = @{}
+    $progs = @($Sync.Data.Programs)
     $add = {
-        param($Name, $Launcher, $Path, [int64]$Bytes, $LastPlayed, $AppId = $null, [bool]$Never = $false)
+        param($Name, $Launcher, $Path, [int64]$Bytes, $LastPlayed, $AppId = $null, [bool]$Never = $false, $Prog = $null)
         if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
-        $key = $Path.TrimEnd('\').ToLower()
+        $Path = $Path.TrimEnd('\')
+        $key = $Path.ToLower()
         if ($seen.ContainsKey($key)) { return }
         $seen[$key] = $true
         if ($Bytes -le 0) { $Bytes = (Get-DirStats $Path).Bytes }
         if ($Bytes -lt 500MB) { return }
-        if (-not $LastPlayed) { $LastPlayed = (Get-FolderLastRun $Path).Last }
-        $games.Add([pscustomobject]@{ Name = $Name; Launcher = $Launcher; Path = $Path; Drive = $Path.Substring(0, 1).ToUpper(); Bytes = $Bytes; LastPlayed = $LastPlayed; AppId = $AppId; Never = $Never })
+        $src = 'Launcher'
+        if (-not $LastPlayed) { $LastPlayed = (Get-FolderLastRun $Path).Last; $src = 'Startprotokoll' }
+        $exe = Get-MainExe $Path
+        # Letzter Ausweg: letzter Zugriff auf die Haupt-exe (eher zu neu als zu alt – führt nie fälschlich zu »löschen«)
+        if (-not $LastPlayed -and -not $Never -and $exe -and $exe.LastAccessTime -gt $exe.LastWriteTime) { $LastPlayed = $exe.LastAccessTime; $src = 'Dateizugriff' }
+        if (-not $Prog) { $Prog = $progs | Where-Object { $_.InstallLocation -and "$($_.InstallLocation)".Trim().Trim('"').TrimEnd('\') -eq $Path } | Select-Object -First 1 }
+        $icon = Resolve-IconPath "$($Prog.DisplayIcon)"
+        if (-not $icon -and $exe) { $icon = $exe.FullName }
+        $inst = try { (Get-Item -LiteralPath $Path -Force).CreationTime } catch { $null }
+        $games.Add([pscustomobject]@{ Name = $Name; Launcher = $Launcher; Path = $Path; Drive = $Path.Substring(0, 1).ToUpper(); Bytes = $Bytes; LastPlayed = $LastPlayed; LastSrc = $src; AppId = $AppId; Never = $Never; Icon = $icon; Installed = $inst; ProgKey = "$($Prog.PSChildName)" })
     }
     # Steam
     $steam = Get-RegValue 'HKCU:\Software\Valve\Steam' 'SteamPath'
     if ($steam) {
         $steam = $steam -replace '/', '\'
+        # »Zuletzt gespielt« je Konto aus localconfig.vdf (genauer als das appmanifest, das bei manchen Spielen 0 enthält)
+        $lcMax = @{}
+        foreach ($lc in @(Get-ChildItem (Join-Path $steam 'userdata') -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'config\localconfig.vdf' } | Where-Object { Test-Path -LiteralPath $_ })) {
+            try {
+                $txt = [IO.File]::ReadAllText($lc)
+                foreach ($mm in [regex]::Matches($txt, '"(\d+)"\s*\{[^{}]*?"LastPlayed"\s*"(\d+)"')) {
+                    $id = $mm.Groups[1].Value; $t = [int64]$mm.Groups[2].Value
+                    if (-not $lcMax.ContainsKey($id) -or $lcMax[$id] -lt $t) { $lcMax[$id] = $t }
+                }
+            } catch {}
+        }
         $libs = @($steam)
         $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
         if (Test-Path $vdf) { $libs += [regex]::Matches((Get-Content $vdf -Raw -Encoding UTF8), '"path"\s+"([^"]+)"') | ForEach-Object { $_.Groups[1].Value -replace '\\\\', '\' } }
@@ -87,11 +142,14 @@ function Get-Games {
             foreach ($acf in @(Get-ChildItem (Join-Path $lib 'steamapps') -Filter 'appmanifest_*.acf' -ErrorAction SilentlyContinue)) {
                 $t = Get-Content $acf.FullName -Raw -Encoding UTF8
                 $v = @{}; foreach ($mm in [regex]::Matches($t, '"(\w+)"\s+"([^"]*)"')) { if (-not $v.ContainsKey($mm.Groups[1].Value)) { $v[$mm.Groups[1].Value] = $mm.Groups[2].Value } }
-                if ($v.appid) { $Sync.Data.SteamLast["$($v.appid)"] = $(if ($v.LastPlayed -match '^\d+$') { [int64]$v.LastPlayed } else { 0 }) }
+                $lpu = 0; if ($v.LastPlayed -match '^\d+$') { $lpu = [int64]$v.LastPlayed }
+                if ($v.appid -and $lcMax.ContainsKey("$($v.appid)") -and $lcMax["$($v.appid)"] -gt $lpu) { $lpu = $lcMax["$($v.appid)"] }
+                if ($v.appid) { $Sync.Data.SteamLast["$($v.appid)"] = $lpu }
                 if ($v.name -match 'Redistributable|Steam Linux Runtime|Proton|Steamworks|Wallpaper Engine|SteamVR|Source SDK|Dedicated Server|Soundtrack|Benchmark') { continue }
-                $lp = $null; if ($v.LastPlayed -match '^\d+$' -and [int64]$v.LastPlayed -gt 0) { $lp = [DateTimeOffset]::FromUnixTimeSeconds([int64]$v.LastPlayed).LocalDateTime }
+                $lp = $null; if ($lpu -gt 0) { $lp = [DateTimeOffset]::FromUnixTimeSeconds($lpu).LocalDateTime }
                 $sz = 0; if ($v.SizeOnDisk -match '^\d+$') { $sz = [int64]$v.SizeOnDisk }
-                & $add $v.name 'Steam' (Join-Path $lib "steamapps\common\$($v.installdir)") $sz $lp $v.appid (-not $lp)
+                $pr = $progs | Where-Object { $_.PSChildName -eq "Steam App $($v.appid)" } | Select-Object -First 1
+                & $add $v.name 'Steam' (Join-Path $lib "steamapps\common\$($v.installdir)") $sz $lp $v.appid (-not $lp) $pr
             }
         }
     }
@@ -106,7 +164,7 @@ function Get-Games {
         if (-not $p.InstallLocation) { continue }
         if (($p.Publisher -match $pub -or $p.DisplayName -match $names) -and $p.DisplayName -notmatch '(?i)launcher|battle\.net$|^ea app|ubisoft connect|client$|anti-?cheat|vanguard|redistributable|update') {
             $sz = 0; if ($p.EstimatedSize) { $sz = [int64]$p.EstimatedSize * 1KB }
-            & $add $p.DisplayName 'Installiert' ($p.InstallLocation.Trim('"')) $sz $null
+            & $add $p.DisplayName 'Installiert' ($p.InstallLocation.Trim('"')) $sz $null $null $false $p
         }
     }
     # Xbox-App-Spiele
@@ -161,6 +219,7 @@ function Test-DriveLayout {
         Add-Finding storage "use-$dl" ("Was {0}: belegt ({1}, {2:N0} Dateien)" -f $dl, (Format-Bytes $t.Bytes), $t.Files) 'info' (($top | ForEach-Object { '{0,9}  {1}' -f (Format-Bytes $_.Value), $_.Key }) -join "`n") 'Die größten Ordner (Container-Ordner sind zusammengefasst).'
     }
     $Sync.Data.Trees = $null
+    $Sync.Data.BigFiles = @(foreach ($b in $allBig) { [pscustomobject]@{ Path = "$($b.Path)"; Bytes = [int64]$b.Bytes; Date = $b.Date } })   # für den Speicher-Plan (große Einzeldateien auslagern)
     if ($allBig.Count) {
         Add-Finding storage bigfiles "$($allBig.Count) Dateien über 1 GB auf allen Laufwerken" 'info' (($allBig | Sort-Object Bytes -Descending | Select-Object -First 25 | ForEach-Object { '{0,9}  {1:dd.MM.yy}  {2}' -f (Format-Bytes $_.Bytes), $_.Date, $_.Path }) -join "`n") 'Alte ISOs, Videos, Backups oder VM-Abbilder löschen oder auslagern.'
     }
@@ -179,50 +238,25 @@ function Test-DriveLayout {
     Add-Finding storage layout 'Laufwerks-Aufteilung' 'info' ($lines -join "`n") 'Ideal: Windows + Programme auf schnellster SSD, Spiele auf (NVMe-)SSD, Fotos/Videos/Backups auf HDD.'
 
     # Regel 1: Windows auf HDD
-    if ((Get-SpeedRank 'C') -eq 1 -and @($vols | Where-Object { (Get-SpeedRank "$($_.DriveLetter)") -ge 2 }).Count) {
-        Add-Finding storage win-hdd 'Windows liegt auf einer Festplatte (HDD), obwohl eine SSD vorhanden ist' 'high' '' 'Größter Geschwindigkeitsgewinn überhaupt: Windows auf die SSD klonen (z. B. Macrium Reflect) oder neu installieren.'
+    $sysL = Get-SysLetter
+    if ((Get-SpeedRank $sysL) -eq 1 -and @($vols | Where-Object { (Get-SpeedRank "$($_.DriveLetter)") -ge 2 }).Count) {
+        Add-Finding storage win-hdd 'Windows liegt auf einer Festplatte (HDD), obwohl eine SSD vorhanden ist' 'high' '' 'Größter Geschwindigkeitsgewinn überhaupt: Windows auf die SSD umziehen (mit dem Klon-Programm des SSD-Herstellers oder per Neuinstallation). Lass dir dabei am besten helfen.'
     }
-
-    # Regel 2/3/4: Spiele richtig platzieren
     $vinfo = @{}; foreach ($v in $vols) { $vinfo["$($v.DriveLetter)"] = @{ Free = [int64]$v.SizeRemaining; Size = [int64]$v.Size; Rank = (Get-SpeedRank "$($v.DriveLetter)") } }
-    $cTight = ($vinfo['C'].Free / $vinfo['C'].Size) -lt 0.25
-    foreach ($gm in ($games | Sort-Object Bytes -Descending)) {
-        $cur = $vinfo[$gm.Drive]; if (-not $cur) { continue }
-        $days = if ($gm.LastPlayed) { [int]((Get-Date) - $gm.LastPlayed).TotalDays } else { $null }
-        $target = $vinfo.GetEnumerator() | Where-Object { $_.Key -ne $gm.Drive -and $_.Value.Free -gt ($gm.Bytes + 30GB) -and (($_.Value.Free - $gm.Bytes) / $_.Value.Size) -gt 0.15 } |
-            Sort-Object @{ e = { $_.Value.Rank }; Descending = $true }, @{ e = { $_.Value.Free }; Descending = $true } | Select-Object -First 1
-        $how = switch ($gm.Launcher) {
-            'Steam' { 'Steam → Einstellungen → Speicher → Laufwerk hinzufügen, dann das Spiel auswählen → »Verschieben«.' }
-            'Epic' { 'Epic kann nicht verschieben: Ordner manuell kopieren, Spiel deinstallieren, am neuen Ort »installieren« wählen und auf den kopierten Ordner zeigen (Epic prüft dann nur).' }
-            'Xbox' { 'Einstellungen → Apps → Installierte Apps → Spiel → »Verschieben«.' }
-            default { 'Über den Launcher des Spiels deinstallieren und auf dem Ziel-Laufwerk neu installieren (bei manchen Launchern: Ordner verschieben und im Launcher neu zuordnen).' }
-        }
-        $fx = @()
-        if ($gm.Launcher -eq 'Steam') { $fx += New-Fix 'open:steam://open/console' 'Steam öffnen' }
-        $fx += New-Fix "open:$($gm.Path)" 'Spielordner öffnen'
-        $lp = if ($days -ne $null) { "zuletzt gespielt vor $days Tagen" } else { 'zuletzt gespielt: unbekannt' }
-        $det = "{0}`n{1}, {2}, {3}" -f $gm.Path, (Format-Bytes $gm.Bytes), $gm.Launcher, $lp
-        # Verschieben übernimmt das Tool selbst (Kopie + Verknüpfung, rückgängig machbar) statt nur Anleitung
-        $mv = if ($target) { New-Fix "move-game:$($gm.Path)|$($target.Key):\Spiele" ("Nach $($target.Key):\Spiele verschieben") -Risk medium -Note 'Kopiert das Spiel, prüft die Kopie und legt am alten Ort eine Verknüpfung an – der Launcher merkt keinen Unterschied. Über »Rückgängig« zurückholbar.' }
-        if ($gm.Drive -eq 'C' -and $cTight -and $target -and $target.Value.Rank -ge 2) {
-            Add-Finding storage "game-c-$($gm.Name)" ("Spiel »{0}« ({1}) liegt auf C: – besser auf {2}:" -f $gm.Name, (Format-Bytes $gm.Bytes), $target.Key) 'medium' $det ("C: ist knapp und gehört Windows. Auf {0}: ({1}) ist Platz und es ist genauso schnell. {2}" -f $target.Key, $media[$target.Key].kind, $how) (@($mv) + $fx) $gm.Bytes
-        }
-        elseif ($cur.Rank -eq 1 -and $target -and $target.Value.Rank -ge 2) {
-            $sev = if ($days -ne $null -and $days -le 60) { 'medium' } else { 'low' }
-            Add-Finding storage "game-hdd-$($gm.Name)" ("Spiel »{0}« liegt auf der langsamen Festplatte {1}:" -f $gm.Name, $gm.Drive) $sev $det ("Auf der SSD {0}: lädt es deutlich schneller. {1}" -f $target.Key, $how) (@($mv) + $fx) $gm.Bytes
-        }
-        if ($days -ne $null -and $days -gt 180 -and $gm.Bytes -gt 10GB) {
-            Add-Finding storage "game-old-$($gm.Name)" ("Spiel »{0}« seit {1} Tagen nicht gespielt ({2})" -f $gm.Name, $days, (Format-Bytes $gm.Bytes)) 'low' $det 'Deinstallieren (Spielstände liegen meist in der Cloud) oder auf die HDD auslagern, um SSD-Platz frei zu machen.' $fx $gm.Bytes
-        }
-    }
+    # Regel 2–4 (Spiele, Benutzerordner, große Einzeldateien): siehe Test-StoragePlan
 
-    # Regel 5: Mediendateien auf schneller SSD, während HDD leer ist
-    $hdd = $vinfo.GetEnumerator() | Where-Object { $_.Value.Rank -eq 1 -and $_.Value.Free -gt 100GB } | Select-Object -First 1
+    # Regel 5: Medienordner auf einer Daten-SSD, während eine Festplatte Platz hat (Ordner auf dem Windows-Laufwerk übernimmt der Speicher-Plan)
+    $hdd = $vinfo.GetEnumerator() | Where-Object { $_.Key -ne $sysL -and $_.Value.Rank -eq 1 -and $_.Value.Free -gt 100GB } | Select-Object -First 1
     if ($hdd) {
-        $media2 = 0; $where = @()
-        foreach ($n in 'Videos', 'Bilder', 'Musik') { $p = $usr[$n]; if ($p -and (Get-SpeedRank $p.Substring(0, 1)) -ge 2) { $s = (Get-DirStats $p).Bytes; if ($s -gt 1GB) { $media2 += $s; $where += "$n ($(Format-Bytes $s)): $p" } } }
+        $media2 = 0; $where = @(); $first = ''
+        foreach ($n in 'Videos', 'Bilder', 'Musik') {
+            $p = $usr[$n]
+            if (-not $p -or $p.Substring(0, 1).ToUpper() -eq $sysL -or (Get-SpeedRank $p.Substring(0, 1)) -lt 2) { continue }
+            $s = (Get-DirStats $p).Bytes
+            if ($s -gt 1GB) { $media2 += $s; $where += "$n ($(Format-Bytes $s)): $p"; if (-not $first) { $first = $p } }
+        }
         if ($media2 -gt 10GB) {
-            Add-Finding storage media-ssd ("Fotos/Videos/Musik ({0}) liegen auf der SSD" -f (Format-Bytes $media2)) 'low' ($where -join "`n") ("Für Medien reicht die HDD {0}: völlig – SSD-Platz ist für Spiele/Programme wertvoller. Ordner über Eigenschaften → Pfad verschieben." -f $hdd.Key)
+            Add-Finding storage media-ssd ("Fotos/Videos/Musik ({0}) liegen auf der SSD" -f (Format-Bytes $media2)) 'low' ($where -join "`n") ("Für Medien reicht die Festplatte {0}: völlig – SSD-Platz ist für Spiele und Programme wertvoller. Im Explorer: Rechtsklick auf den Ordner → Eigenschaften → Pfad → Verschieben." -f $hdd.Key) -Icon $first
         }
     }
 
@@ -232,7 +266,7 @@ function Test-DriveLayout {
         if ($freePct -gt 0.8 -and $e.Value.Size -gt 200GB) {
             $tight = @($vinfo.GetEnumerator() | Where-Object { $_.Key -ne $e.Key -and ($_.Value.Free / $_.Value.Size) -lt 0.2 } | ForEach-Object { "$($_.Key):" })
             if ($tight.Count) {
-                $note = if ($e.Value.Rank -eq 1) { ' Da es eine HDD ist: gut für Archiv, Fotos, Videos, Backups und selten gespielte Spiele.' } else { ' Ideal für Spiele.' }
+                $note = if ($e.Value.Rank -eq 1) { ' Da es eine Festplatte ist: gut für Archiv, Fotos, Videos, Backups und selten gespielte Spiele.' } else { ' Ideal für Spiele.' }
                 Add-Finding storage "unused-$($e.Key)" ("{0}: ist fast leer ({1} frei), während {2} knapp ist" -f $e.Key, (Format-Bytes $e.Value.Free), ($tight -join ', ')) 'medium' '' ("Platz besser verteilen.$note")
             }
         }
@@ -282,7 +316,7 @@ function Test-ProgramUsage {
     foreach ($u in ($unused | Sort-Object Bytes -Descending)) {
         $txt = if ($u.Days -ne $null) { "zuletzt vor $($u.Days) Tagen benutzt" } else { "nie gestartet $sinceTxt" }
         $fx = @(); if ($u.P.UninstallString) { $fx = @(New-Fix "uninstall:$($u.P.PSChildName)" 'Deinstallieren' -Confirm -Note 'Läuft still im Hintergrund, wenn das Programm es erlaubt – sonst öffnet sich sein Deinstallationsfenster.') }
-        Add-Finding software "unused-$($u.P.PSChildName)" ("Ungenutzt: {0} – {1}" -f $u.P.DisplayName, $txt) $(if ($u.Bytes -gt 1GB) { 'low' } else { 'info' }) ("{0}`nInstalliert: {1:dd.MM.yyyy}, Größe {2}, Herausgeber: {3}" -f $u.P.InstallLocation, $u.Inst, (Format-Bytes $u.Bytes), $u.P.Publisher) '' $fx $u.Bytes
+        Add-Finding software "unused-$($u.P.PSChildName)" ("Ungenutzt: {0} – {1}" -f $u.P.DisplayName, $txt) $(if ($u.Bytes -gt 1GB) { 'low' } else { 'info' }) ("{0}`nInstalliert: {1:dd.MM.yyyy}, Größe {2}, Herausgeber: {3}" -f $u.P.InstallLocation, $u.Inst, (Format-Bytes $u.Bytes), $u.P.Publisher) '' $fx $u.Bytes -Icon (Get-ProgramIcon $u.P)
     }
 }
 
@@ -325,67 +359,202 @@ function Test-ProgramUpdates {
     if (-not $u.Count) { Add-Finding software updates 'Alle Programme sind aktuell (laut winget)' 'ok'; return }
     $sev = if ($u.Count -gt 8) { 'medium' } else { 'low' }
     Add-Finding software updates "$($u.Count) Programme haben Updates" $sev (($u | ForEach-Object { '{0}  {1} → {2}' -f $_.Name, $_.Version, $_.Available }) -join "`n") 'Aktuelle Programme schließen Sicherheitslücken und Fehler. Einzeln unten oder alle auf einmal aktualisieren.' @(New-Fix 'winget-all' 'Alle Programme aktualisieren' -Risk medium -Confirm -Note 'Kann länger dauern. Offene Programme vorher schließen – manche Installer starten Programme neu.')
+    # Grafiktreiber: kennt winget ein passendes Treiberpaket des GPU-Herstellers, wird es die empfohlene Aktion bei »drv-gpu«
+    $gpuF = $Sync.Findings | Where-Object { $_.id -eq 'drv-gpu' } | Select-Object -First 1
+    $rx = @{ NVIDIA = '^Nvidia\.'; AMD = '^AMD\.'; Intel = '^Intel\.' }["$($Sync.Data.GpuVendor)"]
+    if ($gpuF -and $rx) {
+        $hit = $u | Where-Object { $_.Id -match $rx -and "$($_.Name) $($_.Id)" -match '(?i)driver|treiber|graphics|grafik|adrenalin|radeon software|game ready|support ?assistant' } | Select-Object -First 1
+        if ($hit) {
+            $gpuF.fixes = @(New-Fix "winget:$($hit.Id)" ("Grafiktreiber aktualisieren ({0} → {1})" -f $hit.Version, $hit.Available) -Risk medium -Note 'Still über winget, ohne Fenster. Der Bildschirm kann dabei kurz schwarz werden.') + @($gpuF.fixes)
+            if ($gpuF.sev -eq 'ok') { $gpuF.sev = 'low' }
+            $gpuF.rec = "Für »$($hit.Name)« gibt es die Version $($hit.Available). Das Tool installiert sie still im Hintergrund."
+        }
+    }
     foreach ($x in $u) {
         Add-Finding software "upd-$($x.Id)" ("Update: {0} {1} → {2}" -f $x.Name, $x.Version, $x.Available) 'info' "winget-ID: $($x.Id)" '' @(New-Fix "winget:$($x.Id)" 'Dieses Programm aktualisieren' -Note 'Programm vorher schließen.')
     }
 }
 
 # ---------------------------------------------------------------- Speicher-Plan
-# Ziel: volle Laufwerke entlasten. Rollen: NVMe = Windows + aktive Spiele, SSD = persönliche Ordner + gelegentliche Spiele,
-# HDD = Archiv (Downloads, Videos, lange nicht gespielte Spiele – alles, was man notfalls neu laden kann).
+# Fachliche Regeln (allgemein, kein fester Laufwerksbuchstabe außer dem Windows-Laufwerk aus %SystemDrive%):
+#  - Windows-Laufwerk: nur Windows und Programme. Es ist nie Ziel eines Umzugs.
+#  - Spiele: aufs schnellste Nicht-System-Laufwerk (NVMe > SATA-SSD > HDD nur als Notlösung).
+#    Über 90 Tage nicht gespielt → Empfehlung deinstallieren; Verschieben bleibt als zweite Wahl (und umgekehrt).
+#  - Große, selten genutzte Daten (Videos, Archive, ISO/Abbilder, alte Installer) → Festplatte/Datenlaufwerk.
+#  - Desktop und Downloads werden nie als Ganzes verschoben (Programme legen dort Verknüpfungen und Zwischendateien ab,
+#    der Desktop ist Arbeitsfläche) – stattdessen große Einzelstücke darin auslagern und Downloads aufräumen.
+#  - Dokumente/Bilder/Videos/Musik ziehen um, wenn das Windows-Laufwerk knapp ist und ein Datenlaufwerk existiert.
+$script:KindName = @{ 3 = 'NVMe-SSD'; 2 = 'SSD'; 1 = 'Festplatte (HDD)'; 0 = 'Datenlaufwerk' }
+$script:OldGameDays = 90
+
+function Get-ShortHash([string]$S) {
+    $h = [Security.Cryptography.SHA256]::Create()
+    try { -join ($h.ComputeHash([Text.Encoding]::UTF8.GetBytes($S.ToLower()))[0..5] | ForEach-Object { $_.ToString('x2') }) } finally { $h.Dispose() }
+}
+
+function New-MoveGameFix($Gm, [string]$To) {
+    New-Fix "move-game:$($Gm.Path)|$($To):\Spiele" ("Nach $($To):\Spiele verschieben") -Risk medium -Note 'Kopiert das Spiel, prüft die Kopie und legt am alten Ort eine Verknüpfung an – der Launcher merkt keinen Unterschied. Über »Rückgängig« zurückholbar.'
+}
+
+# Deinstallieren ohne Rückfragen: Steam/Epic räumt das Tool selbst ab (deren eigene Deinstallation öffnet Dialoge),
+# Xbox über das App-Paket, sonst der stille Deinstaller aus der Programmliste.
+function Get-GameRemoveFix($Gm) {
+    $note = 'Das Spiel wird endgültig gelöscht (zu groß für den Papierkorb) – du kannst es jederzeit neu herunterladen. Spielstände liegen meist in der Cloud oder unter »Dokumente« bzw. »Gespeicherte Spiele« und bleiben erhalten.'
+    switch ($Gm.Launcher) {
+        'Steam' { if ($Gm.AppId) { return New-Fix "uninstall-game:Steam|$($Gm.AppId)|$($Gm.Path)" 'Deinstallieren' -Risk medium -Note ('Ohne weitere Rückfrage: Steam wird kurz beendet, dann werden Spielordner und Steam-Eintrag entfernt. ' + $note) } }
+        'Epic' { return New-Fix "uninstall-game:Epic||$($Gm.Path)" 'Deinstallieren' -Risk medium -Note ('Ohne weitere Rückfrage: der Epic Games Launcher wird kurz beendet, dann werden Spielordner und Epic-Eintrag entfernt. ' + $note) }
+        'Xbox' {
+            $pk = @(Get-AppxPackage -ErrorAction SilentlyContinue | Where-Object { $_.InstallLocation -and "$($_.InstallLocation)".StartsWith($Gm.Path, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1)
+            if ($pk.Count) { return New-Fix "appx-remove:$($pk[0].PackageFullName)" 'Deinstallieren' -Risk medium -Note 'Entfernt das Spiel wie in den Windows-Einstellungen. Über die Xbox-App jederzeit neu installierbar.' }
+        }
+    }
+    $key = "$($Gm.ProgKey)"
+    if (-not $key -or $key -match '^Steam App ') { return $null }
+    $p = $Sync.Data.Programs | Where-Object { $_.PSChildName -eq $key } | Select-Object -First 1
+    if ($p.UninstallString) { return New-Fix "uninstall:$key" 'Deinstallieren' -Risk medium -Note 'Läuft still im Hintergrund, wenn das Spiel es erlaubt – sonst öffnet sich sein Deinstallationsfenster.' }
+    $null
+}
+
 function Test-StoragePlan {
+    $sys = Get-SysLetter
     $vols = @(Get-VolumeCached | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.Size -gt 20GB })
-    if ($vols.Count -lt 2) { return }
     $st = @{}
-    foreach ($v in $vols) { $dl = "$($v.DriveLetter)"; $st[$dl] = @{ Free = [int64]$v.SizeRemaining; Size = [int64]$v.Size; Rank = (Get-SpeedRank $dl); Start = [int64]$v.SizeRemaining } }
-    $kindName = @{ 3 = 'NVMe-SSD'; 2 = 'SSD'; 1 = 'Festplatte'; 0 = 'Laufwerk' }
+    foreach ($v in $vols) { $dl = "$($v.DriveLetter)".ToUpper(); $st[$dl] = @{ Free = [int64]$v.SizeRemaining; Size = [int64]$v.Size; Rank = (Get-SpeedRank $dl); Start = [int64]$v.SizeRemaining } }
+    if (-not $st.ContainsKey($sys)) { return }
+    $kn = $script:KindName
     $pct = { param($d) $st[$d].Free / $st[$d].Size }
+    $sysTight = ((& $pct $sys) -lt 0.25) -or ($st[$sys].Free -lt 50GB)
+    $sysFree = Format-Bytes $st[$sys].Free
+    $hasData = @($st.Keys | Where-Object { $_ -ne $sys }).Count -gt 0
+    $fast = @(3, 2, 0, 1); $archive = @(1, 0, 2, 3)
+    # Ziel: nie das Windows-Laufwerk; erst nach Laufwerksart, dann nach freiem Platz; danach bleiben ≥ 15 % und ≥ 20 GB frei
     $target = {
         param([string]$From, [int64]$Bytes, [int[]]$Ranks)
         foreach ($r in $Ranks) {
-            $c = @($st.Keys | Where-Object { $_ -ne $From -and $st[$_].Rank -eq $r -and ($st[$_].Free - $Bytes) -gt [math]::Max(30GB, 0.2 * $st[$_].Size) -and (& $pct $_) -ge 0.3 } | Sort-Object { - $st[$_].Free })
+            $c = @($st.Keys | Where-Object { $_ -ne $From -and $_ -ne $sys -and $st[$_].Rank -eq $r -and ($st[$_].Free - $Bytes) -gt [math]::Max(20GB, 0.15 * $st[$_].Size) } | Sort-Object { - $st[$_].Free })
             if ($c.Count) { return $c[0] }
         }
         $null
     }
-    $move = { param($From, $To, [int64]$B) $st[$From].Free += $B; $st[$To].Free -= $B }
+    $move = { param($From, $To, [int64]$B) $st[$From].Free += $B; if ($To) { $st[$To].Free -= $B } }
+    $why3 = { param($W, $Wo, $Was) "$W`nWohin: $Wo`nWas passiert: $Was" }
     $ids = New-Object System.Collections.Generic.List[string]
+    $kfp = @{}; foreach ($kf in @(Get-KnownFolders)) { $kfp[$kf.Name] = $kf.Path.TrimEnd('\') }
 
-    # 1) Persönliche Ordner von C:
-    if ($true) {   # C: soll nur Windows und Programme enthalten
-        $pref = @{ Desktop = @(2, 3); Bilder = @(2, 3); Dokumente = @(2, 3); Downloads = @(1, 2); Videos = @(1, 2); Musik = @(1, 2) }
-        foreach ($kf in @(Get-KnownFolders | Where-Object { $_.Path -like 'C:*' })) {
+    # 1) Persönliche Ordner vom Windows-Laufwerk – nur Dokumente/Bilder/Videos/Musik, nur wenn es knapp ist
+    $kfPref = [ordered]@{ Videos = $archive; Musik = $archive; Bilder = $archive; Dokumente = @(2, 3, 0, 1) }
+    if ($sysTight -and $hasData) {
+        foreach ($kf in @(Get-KnownFolders | Where-Object { $kfPref.Contains($_.Name) -and $_.Path.Substring(0, 1).ToUpper() -eq $sys })) {
             $s = Get-DirStats $kf.Path
             if ($s.Bytes -lt 1GB) { continue }
-            $to = & $target 'C' $s.Bytes $pref[$kf.Name]
+            $to = & $target $sys $s.Bytes $kfPref[$kf.Name]
             if (-not $to) { continue }
-            & $move 'C' $to $s.Bytes
+            & $move $sys $to $s.Bytes
             $id = "plan-kf-$($kf.Name)"; $ids.Add($id)
-            Add-Finding storage $id ("»{0}« ({1}) von C: nach {2}: ({3})" -f $kf.Name, (Format-Bytes $s.Bytes), $to, $kindName[$st[$to].Rank]) 'low' ("Pfad: {0}`n{1:N0} Dateien" -f $kf.Path, $s.Files) `
-                ("C: gehört Windows. Der Ordner zieht um, Windows und alle Programme finden ihn danach automatisch am neuen Ort.") @(
-                New-Fix "move-folder:$($kf.Name)|$($to):\$env:USERNAME" ("Nach $($to):\$env:USERNAME\$($kf.Name) verschieben") -Risk medium -Note 'Kopiert alles, prüft die Kopie und stellt Windows um. Der Explorer startet dabei kurz neu.') $s.Bytes
+            $dest = "$($to):\$env:USERNAME"
+            $wo = if ($st[$to].Rank -eq 1) { '{0}: ({1}) – für Fotos, Videos und Musik reicht eine Festplatte völlig.' -f $to, $kn[1] } else { '{0}: ({1}) – genauso schnell wie bisher.' -f $to, $kn[$st[$to].Rank] }
+            Add-Finding storage $id ("»{0}« ({1}) nach {2}: verschieben" -f $kf.Name, (Format-Bytes $s.Bytes), $to) 'low' ("Pfad: {0}`n{1:N0} Dateien" -f $kf.Path, $s.Files) `
+            (& $why3 ('Das Windows-Laufwerk {0}: ist knapp ({1} frei) und sollte Windows und Programmen vorbehalten sein.' -f $sys, $sysFree) $wo 'Das Tool kopiert den Ordner, prüft die Kopie und stellt Windows um. Explorer, Speichern-Dialoge und Programme finden ihn danach automatisch am neuen Ort.') @(
+                New-Fix "move-folder:$($kf.Name)|$dest" ("Nach $dest\$($kf.Name) verschieben") -Risk medium -Note 'Kopiert alles, prüft die Kopie und stellt Windows um. Der Explorer startet dabei kurz neu.') $s.Bytes -Icon $kf.Path
         }
     }
 
-    # 2) Spiele von vollen Laufwerken
+    # 2) Große Einzelstücke (auch auf Desktop und in Downloads) statt ganzer Benutzerordner
+    if ($sysTight -and $hasData) {
+        $prof = "$env:USERPROFILE".TrimEnd('\')
+        $gameRoots = @($Sync.Data.Games | ForEach-Object { $_.Path.ToLower() + '\' })
+        $extKind = @{}
+        foreach ($e in '.mp4', '.mkv', '.mov', '.avi', '.wmv', '.m2ts', '.mts', '.ts', '.webm', '.flv') { $extKind[$e] = 'Video' }
+        foreach ($e in '.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz') { $extKind[$e] = 'Archiv' }
+        foreach ($e in '.iso', '.img', '.vhd', '.vhdx', '.vmdk', '.wim', '.esd', '.dmg') { $extKind[$e] = 'Abbild' }
+        foreach ($e in '.exe', '.msi') { $extKind[$e] = 'Installer' }
+        $cand = New-Object System.Collections.Generic.List[object]
+        foreach ($b in @($Sync.Data.BigFiles)) {
+            $p = "$($b.Path)"
+            if (-not $p -or $p.Substring(0, 1).ToUpper() -ne $sys -or -not $p.StartsWith($prof + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($p -match '(?i)\\AppData\\|\\OneDrive[^\\]*\\|\\\.') { continue }   # Programmdaten, Cloud-Ordner, Werkzeug-Ordner (.android, .gradle …)
+            $pl = $p.ToLower(); if (@($gameRoots | Where-Object { $pl.StartsWith($_) }).Count) { continue }
+            $ext = [IO.Path]::GetExtension($p).ToLower(); $k = $extKind[$ext]
+            if (-not $k) { continue }
+            if ($k -eq 'Installer' -and $b.Date -gt (Get-Date).AddDays(-30)) { continue }
+            # Alte Installer/Archive direkt in Downloads bietet »Downloads aufräumen« zum Löschen an – nicht doppelt
+            if ($kfp.Downloads -and $p.StartsWith($kfp.Downloads + '\', [StringComparison]::OrdinalIgnoreCase) -and $p.Substring($kfp.Downloads.Length + 1) -notmatch '\\' -and $ext -in '.exe', '.msi', '.iso', '.zip', '.rar', '.7z' -and $b.Date -lt (Get-Date).AddDays(-30)) { continue }
+            $cand.Add([pscustomobject]@{ Path = $p; Bytes = [int64]$b.Bytes; Kind = $k; Dir = $false })
+        }
+        if ($kfp.Desktop -and $kfp.Desktop.Substring(0, 1).ToUpper() -eq $sys) {
+            foreach ($d in @(Get-ChildItem -LiteralPath $kfp.Desktop -Directory -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })) {
+                if ($gameRoots -contains ($d.FullName.ToLower() + '\')) { continue }
+                $s = Get-DirStats $d.FullName
+                if ($s.Bytes -ge 2GB) { $cand.Add([pscustomobject]@{ Path = $d.FullName; Bytes = [int64]$s.Bytes; Kind = 'Ordner'; Dir = $true }) }
+            }
+        }
+        $what = @{ Video = 'Ein großes Video'; Archiv = 'Ein großes Archiv'; Abbild = 'Ein Datenträger-Abbild (ISO/VM)'; Installer = 'Ein alter Installer'; Ordner = 'Ein großer Ordner' }
+        $n = 0
+        foreach ($c in @($cand | Sort-Object Bytes -Descending)) {
+            if ($n -ge 12) { break }
+            $cp = $c.Path
+            if (@($cand | Where-Object { $_.Dir -and $cp.StartsWith($_.Path + '\', [StringComparison]::OrdinalIgnoreCase) }).Count) { continue }
+            $to = & $target $sys $c.Bytes $(if ($c.Kind -eq 'Ordner') { @(2, 0, 1, 3) } else { $archive })
+            if (-not $to) { continue }
+            & $move $sys $to $c.Bytes
+            $origin = 'Sonstiges'; foreach ($k in $kfp.Keys) { if ($cp.StartsWith($kfp[$k] + '\', [StringComparison]::OrdinalIgnoreCase)) { $origin = $k } }
+            $destDir = "$($to):\Ausgelagert\$origin"
+            $id = 'big-' + (Get-ShortHash $cp); $ids.Add($id)
+            $was = 'Das Tool kopiert {0}, prüft die Kopie und löscht erst dann das Original.{1} Über »Rückgängig« zurückholbar.' -f $(if ($c.Dir) { 'den Ordner' } else { 'die Datei' }), $(if ($origin -eq 'Desktop') { ' Auf dem Desktop bleibt eine Verknüpfung, du findest es also wie gewohnt.' } else { '' })
+            $wo = if ($st[$to].Rank -eq 1) { '{0} ({1}) – für Dinge, die man selten öffnet, reicht eine Festplatte.' -f $destDir, $kn[1] } else { '{0} ({1}).' -f $destDir, $kn[$st[$to].Rank] }
+            $w = '{0} belegt Platz auf dem vollen Windows-Laufwerk {1}:.' -f $what[$c.Kind], $sys
+            Add-Finding storage $id ('»{0}« ({1}) → {2}:' -f (Split-Path $cp -Leaf), (Format-Bytes $c.Bytes), $to) 'low' $cp (& $why3 $w $wo $was) @(
+                (New-Fix "move-item:$cp|$destDir" "Nach $destDir verschieben" -Risk medium -Note 'Kopiert, prüft die Kopie und löscht erst dann das Original.'),
+                (New-Fix "open:$(Split-Path $cp)" 'Ordner öffnen')) $c.Bytes -Icon $cp
+            $n++
+        }
+    }
+
+    # 3) Spiele: selten gespielt → deinstallieren empfohlen; aktiv → aufs schnellste Nicht-System-Laufwerk
     foreach ($gm in @($Sync.Data.Games | Sort-Object Bytes -Descending)) {
         $from = $gm.Drive
-        if (-not $st[$from] -or $gm.Bytes -lt 1GB -or ($from -ne 'C' -and (& $pct $from) -ge 0.4)) { continue }
-        $days = if ($gm.LastPlayed) { [int]((Get-Date) - $gm.LastPlayed).TotalDays } elseif ($gm.Never) { 99999 } else { $null }
-        if ($from -ne 'C' -and ($days -eq $null -or $days -le 60)) { continue }
-        $ranks = if ($from -eq 'C' -and ($days -eq $null -or $days -le 365)) { @(3, 2, 1) } elseif ($days -gt 365) { @(1, 2) } else { @(2, 1) }
-        $to = & $target $from $gm.Bytes $ranks
+        if (-not $st.ContainsKey($from) -or $gm.Bytes -lt 1GB) { continue }
+        $days = if ($gm.LastPlayed) { [int]((Get-Date) - $gm.LastPlayed).TotalDays } else { $null }
+        $instDays = if ($gm.Installed) { [int]((Get-Date) - $gm.Installed).TotalDays } else { 0 }
+        $old = ($null -ne $days -and $days -gt $script:OldGameDays) -or ($null -eq $days -and $gm.Never -and $instDays -gt $script:OldGameDays)
+        $rm = Get-GameRemoveFix $gm
+        $open = New-Fix "open:$($gm.Path)" 'Spielordner öffnen'
+        $size = Format-Bytes $gm.Bytes
+        $when = if ($null -ne $days) { 'zuletzt gespielt vor {0} Tagen ({1:dd.MM.yyyy})' -f $days, $gm.LastPlayed } elseif ($gm.Never) { 'auf diesem PC noch nie gestartet' } else { 'wann zuletzt gespielt, ließ sich nicht ermitteln' }
+        $curTxt = '{0}: ({1}{2})' -f $from, $kn[$st[$from].Rank], $(if ($from -eq $sys) { ', Windows-Laufwerk' } else { '' })
+        $det = "{0}`n{1}, {2}, {3}`nLiegt auf {4}" -f $gm.Path, $size, $gm.Launcher, $when, $curTxt
+        if ($old -and $rm) {
+            $mvTo = $null
+            # zweite Wahl »behalten, aber verschieben«: vom Windows-Laufwerk aufs schnellste freie, von der HDD auf SSD, von einer SSD ins Archiv (HDD)
+            if ($hasData) { $mvTo = & $target $from $gm.Bytes $(if ($from -eq $sys) { $fast } elseif ($st[$from].Rank -eq 1) { @(3, 2) } else { @(1) }) }
+            $fx = @($rm); if ($mvTo) { $fx += New-MoveGameFix $gm $mvTo }; $fx += $open
+            $id = "game-old-$($gm.Name)"; $ids.Add($id)
+            & $move $from $null $gm.Bytes
+            $title = if ($null -ne $days) { '»{0}« seit {1} Tagen nicht gespielt ({2})' -f $gm.Name, $days, $size } else { '»{0}« seit der Installation vor {1} Tagen nie gespielt ({2})' -f $gm.Name, $instDays, $size }
+            $alt = if ($mvTo) { " Lieber behalten? Dann statt »Deinstallieren« »Nach $($mvTo):\Spiele verschieben« wählen." } else { '' }
+            Add-Finding storage $id $title 'low' $det (& $why3 ('Seit über 3 Monaten nicht gespielt, belegt aber {0} auf {1}.' -f $size, $curTxt) 'nirgendwohin – das Spiel wird entfernt.' ('Spielordner und Launcher-Eintrag werden gelöscht, ohne weitere Fenster. Neu herunterladen geht jederzeit; Spielstände liegen meist in der Cloud.' + $alt)) $fx $gm.Bytes -Icon $gm.Icon
+            continue
+        }
+        if (-not $hasData -or -not ($from -eq $sys -or $st[$from].Rank -eq 1)) { continue }
+        $to = & $target $from $gm.Bytes $(if ($from -eq $sys) { $fast } else { @(3, 2) })   # von der Festplatte nur auf etwas Schnelleres
         if (-not $to) { continue }
         & $move $from $to $gm.Bytes
         $id = "plan-game-$($gm.Name)"; $ids.Add($id)
-        $when = if ($days -eq $null) { 'liegt auf dem Windows-Laufwerk' } elseif ($days -ge 99999) { 'auf diesem PC noch nie gespielt' } else { "zuletzt vor $days Tagen gespielt" }
-        $fx = @(New-Fix "move-game:$($gm.Path)|$($to):\Spiele" ("Nach $($to):\Spiele verschieben") -Risk medium -Note 'Kopiert das Spiel, prüft die Kopie und legt am alten Ort eine Verknüpfung an – der Launcher merkt keinen Unterschied. Über »Rückgängig« zurückholbar.')
-        if ($gm.Launcher -eq 'Steam' -and $gm.AppId) { $fx += New-Fix "open:steam://uninstall/$($gm.AppId)" 'Stattdessen deinstallieren (Steam)' }
-        $why = if ($st[$to].Rank -eq 1) { "Spiel ist $when. Auf der Festplatte lädt es etwas langsamer, ist aber jederzeit spielbar." } else { "Spiel ist $when. Auf der SSD $($to): lädt es weiterhin schnell." }
-        Add-Finding storage $id ("»{0}« ({1}) von {2}: nach {3}: ({4})" -f $gm.Name, (Format-Bytes $gm.Bytes), $from, $to, $kindName[$st[$to].Rank]) 'low' ("{0}`n{1}, {2}" -f $gm.Path, $gm.Launcher, $when) $why $fx $gm.Bytes
+        $w = if ($from -eq $sys) { 'Spiele gehören nicht aufs Windows-Laufwerk {0}: – dort fehlt sonst Platz für Updates und Auslagerungsdatei, und große Spiel-Updates füllen es schnell ({1}).' -f $sys, $when } else { 'Das Spiel liegt auf einer Festplatte ({0}:) und lädt dort langsam ({1}).' -f $from, $when }
+        $wo = switch ($st[$to].Rank) {
+            3 { '{0}: (NVMe-SSD) – das schnellste Laufwerk, kurze Ladezeiten.' -f $to }
+            2 { '{0}: (SSD) – schnell, kurze Ladezeiten.' -f $to }
+            1 { '{0}: (Festplatte) – nur als Notlösung, weil keine andere SSD Platz hat. Lädt langsamer, ist aber voll spielbar.' -f $to }
+            default { '{0}: – ein weiteres Laufwerk mit genug Platz.' -f $to }
+        }
+        $was = 'Das Tool kopiert das Spiel, prüft die Kopie und legt am alten Ort eine Verknüpfung an – der Launcher merkt keinen Unterschied. Über »Rückgängig« zurückholbar.'
+        if ($rm) { $was += ' Spielst du es nicht mehr? Dann statt »Verschieben« »Deinstallieren« wählen.' }
+        $fx = @(New-MoveGameFix $gm $to); if ($rm) { $fx += $rm }; $fx += $open
+        $sev = if ($from -eq $sys -and $sysTight) { 'medium' } else { 'low' }
+        Add-Finding storage $id ('»{0}« ({1}) von {2}: nach {3}: verschieben' -f $gm.Name, $size, $from, $to) $sev $det (& $why3 $w $wo $was) $fx $gm.Bytes -Icon $gm.Icon
     }
 
-    # 3) Hängende Steam-Downloads
+    # 4) Hängende Steam-Downloads
     $names = @{}; foreach ($g in @($Sync.Data.Games)) { if ($g.AppId) { $names["$($g.AppId)"] = $g.Name } }
     $libs = @($Sync.Data.Games | Where-Object Launcher -eq 'Steam' | ForEach-Object { $_.Path -replace '\\steamapps\\common\\.*$', '' } | Select-Object -Unique)
     foreach ($lib in $libs) {
@@ -395,16 +564,16 @@ function Test-StoragePlan {
             if ($s.Bytes -lt 1GB -or ($last -and $last -gt (Get-Date).AddDays(-3))) { continue }
             $n = if ($names[$d.Name]) { $names[$d.Name] } else { "App $($d.Name)" }
             $id = "plan-dl-$($d.Name)"; $ids.Add($id)
-            $st[$lib.Substring(0, 1).ToUpper()].Free += $s.Bytes
-            Add-Finding storage $id ("Abgebrochener Steam-Download »{0}« ({1})" -f $n, (Format-Bytes $s.Bytes)) 'low' ("{0}`nZuletzt geändert: {1:dd.MM.yyyy}" -f $d.FullName, $last) 'Ein Update, das seit Tagen nicht weiterläuft. Löschen ist sicher – Steam lädt es bei Bedarf neu.' @(New-Fix "steam-dl-clean:$($d.FullName)" 'Download-Reste löschen') $s.Bytes
+            $dl = $lib.Substring(0, 1).ToUpper(); if ($st.ContainsKey($dl)) { $st[$dl].Free += $s.Bytes }
+            Add-Finding storage $id ("Abgebrochener Steam-Download »{0}« ({1})" -f $n, (Format-Bytes $s.Bytes)) 'low' ("{0}`nZuletzt geändert: {1:dd.MM.yyyy}" -f $d.FullName, $last) 'Ein Update, das seit Tagen nicht weiterläuft. Löschen ist sicher – Steam lädt es bei Bedarf neu.' @(New-Fix "steam-dl-clean:$($d.FullName)" 'Download-Reste löschen' -Note 'Entfernt nur den halbfertigen Download, das Spiel bleibt.') $s.Bytes -Icon $d.FullName
         }
     }
 
     if (-not $ids.Count) { return }
     $Sync.Data.PlanIds = @($ids)
     $lines = foreach ($k in ($st.Keys | Sort-Object)) {
-        '{0}:  {1,-10} {2,9} frei  →  {3,9} frei' -f $k, $kindName[$st[$k].Rank], (Format-Bytes $st[$k].Start), (Format-Bytes $st[$k].Free)
+        '{0}:  {1,-16} {2,9} frei  →  {3,9} frei{4}' -f $k, $kn[$st[$k].Rank], (Format-Bytes $st[$k].Start), (Format-Bytes $st[$k].Free), $(if ($k -eq $sys) { '  (Windows)' } else { '' })
     }
     $gain = (($st.Values | Where-Object { $_.Free -gt $_.Start } | ForEach-Object { $_.Free - $_.Start }) | Measure-Object -Sum).Sum
-    Add-Finding storage plan ("Speicher-Plan: {0} Schritte, {1} umverteilt" -f $ids.Count, (Format-Bytes $gain)) 'info' ($lines -join "`n") 'Volle Laufwerke werden entlastet, leere sinnvoll genutzt.'
+    Add-Finding storage plan ("Speicher-Plan: {0} Schritte, {1} frei geräumt" -f $ids.Count, (Format-Bytes $gain)) 'info' ($lines -join "`n") 'Windows-Laufwerk entlasten, Spiele aufs schnellste freie Laufwerk, Selten-Genutztes auf die Festplatte.'
 }

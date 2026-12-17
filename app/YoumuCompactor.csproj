@@ -28,6 +28,7 @@
     <EmbeddedResource Include="..\engine\*.ps1;..\engine\sensors.cs" LogicalName="engine\%(Filename)%(Extension)" />
     <Compile Include="..\engine\sensors.cs" Link="sensors.cs" />
     <EmbeddedResource Include="assets\youmu.png" LogicalName="assets\youmu.png" Condition="Exists('assets\youmu.png')" />
+    <EmbeddedResource Include="assets\youmu2.png" LogicalName="assets\youmu2.png" Condition="Exists('assets\youmu2.png')" />
   </ItemGroup>
 
 </Project>

@@ -232,9 +232,11 @@ function Test-Bios {
     $bb = Get-CimInstance Win32_BaseBoard
     $age = ((Get-Date) - $b.ReleaseDate).Days
     $sev = 'ok'; $rec = ''
-    if ($age -gt 1460) { $sev = 'low'; $rec = 'BIOS ist über 4 Jahre alt. Updates verbessern oft Stabilität und RAM-Kompatibilität (bei Ryzen: neues AGESA). Nur mit stabiler Stromversorgung flashen!' }
-    elseif ($age -gt 730) { $sev = 'info'; $rec = 'Auf der Herstellerseite nach einem BIOS-Update schauen.' }
-    Add-Finding hardware bios ("BIOS {0} vom {1:dd.MM.yyyy}" -f $b.SMBIOSBIOSVersion, $b.ReleaseDate) $sev "Mainboard: $($bb.Manufacturer) $($bb.Product)" $rec @(New-Fix "open:$(Get-BoardSupportUrl)" 'Mainboard-Supportseite öffnen (BIOS/Treiber)')
+    $vd = Get-PcVendor
+    $agesa = if ("$((Get-CpuCached).Manufacturer)" -match 'AMD') { ' (bei AMD-Prozessoren: neue AGESA-Version)' } else { '' }
+    if ($age -gt 1460) { $sev = 'low'; $rec = "BIOS ist über 4 Jahre alt. Updates verbessern oft Stabilität und RAM-Kompatibilität$agesa. Nur mit stabiler Stromversorgung flashen!" }
+    elseif ($age -gt 730) { $sev = 'info'; $rec = "Auf der Supportseite von $($vd.Name) nach einem BIOS-Update schauen." }
+    Add-Finding hardware bios ("BIOS {0} vom {1:dd.MM.yyyy}" -f $b.SMBIOSBIOSVersion, $b.ReleaseDate) $sev "Mainboard: $($bb.Manufacturer) $($bb.Product)" $rec @(New-Fix "open:$($vd.Url)" ("Supportseite öffnen ({0})" -f $vd.Name))
 }
 
 function Test-Battery {
@@ -249,15 +251,23 @@ function Test-Battery {
 }
 
 # ================================================================ SPEICHER
+# Laufwerksart je Buchstabe: NVMe-SSD / SSD / HDD / unbekannt. Quelle: MSFT_PhysicalDisk (Get-PhysicalDisk),
+# MediaType 4 = SSD, 3 = HDD, BusType 17 = NVMe; fehlt MediaType, hilft SpindleSpeed (0 = SSD) bzw. der Gerätename.
 function Get-VolumeMedia {
     $map = @{}
-    $pds = @(Get-PhysicalDisk)
+    $pds = @(try { Get-PhysicalDisk -ErrorAction Stop } catch { Get-CimInstance -Namespace root\Microsoft\Windows\Storage MSFT_PhysicalDisk -ErrorAction SilentlyContinue })
     foreach ($p in @(Get-Partition -ErrorAction SilentlyContinue | Where-Object DriveLetter)) {
-        $pd = $pds | Where-Object { $_.DeviceId -eq "$($p.DiskNumber)" } | Select-Object -First 1
-        $m = "$($pd.MediaType)"
-        $kind = if ($pd.BusType -eq 'NVMe') { 'NVMe-SSD' } elseif ($m -eq 'SSD') { 'SSD' } elseif ($m -eq 'HDD') { 'HDD' } else { 'unbekannt' }
-        if ($kind -eq 'NVMe-SSD') { $m = 'SSD' }
-        $map["$($p.DriveLetter)"] = @{ media = $m; kind = $kind; name = $pd.FriendlyName }
+        $pd = $pds | Where-Object { "$($_.DeviceId)" -eq "$($p.DiskNumber)" } | Select-Object -First 1
+        $m = "$($pd.MediaType)"; $bus = "$($pd.BusType)"; $nm = "$($pd.FriendlyName)"
+        if ($m -eq '4') { $m = 'SSD' } elseif ($m -eq '3') { $m = 'HDD' }
+        if ($bus -eq '17') { $bus = 'NVMe' }
+        if ($m -notin 'SSD', 'HDD') {
+            if ($bus -eq 'NVMe' -or $nm -match '(?i)nvme|ssd') { $m = 'SSD' }
+            elseif ($null -ne $pd.SpindleSpeed -and [uint32]$pd.SpindleSpeed -eq 0 -and $bus -notin 'USB', 'RAID', 'Spaces') { $m = 'SSD' }
+            elseif ($pd.SpindleSpeed -and [uint32]$pd.SpindleSpeed -gt 0 -and [uint32]$pd.SpindleSpeed -lt [uint32]::MaxValue) { $m = 'HDD' }
+        }
+        $kind = if ($bus -eq 'NVMe' -or ($m -eq 'SSD' -and $nm -match '(?i)nvme')) { 'NVMe-SSD' } elseif ($m -eq 'SSD') { 'SSD' } elseif ($m -eq 'HDD') { 'HDD' } else { 'unbekannt' }
+        $map["$($p.DriveLetter)".ToUpper()] = @{ media = $(if ($kind -eq 'NVMe-SSD') { 'SSD' } else { $m }); kind = $kind; name = $nm; bus = $bus }
     }
     $map
 }
@@ -309,29 +319,15 @@ function Get-KnownFolders {
     }
 }
 
+# Umzüge ganzer Ordner schlägt der Speicher-Plan vor (layout.ps1: nur Dokumente/Bilder/Videos/Musik, nie Desktop/Downloads).
 function Test-KnownFolders {
-    $cvol = Get-VolumeCached | Where-Object DriveLetter -eq 'C' | Select-Object -First 1
-    $cFreePct = $cvol.SizeRemaining / $cvol.Size * 100
-    $media = $Sync.Data.Media
-    $targets = @(Get-VolumeCached | Where-Object { $_.DriveLetter -and $_.DriveLetter -ne 'C' -and $_.DriveType -eq 'Fixed' -and $_.SizeRemaining -gt 30GB } |
-        Sort-Object @{ e = { if ($media["$($_.DriveLetter)"].kind -match 'SSD') { 0 } else { 1 } } }, @{ e = 'SizeRemaining'; Descending = $true })
     foreach ($kf in @(Get-KnownFolders)) {
-        $st = Get-DirStats $kf.Path
-        if ($kf.Path -like 'C:*' -and $st.Bytes -gt 2GB -and $cFreePct -lt 30 -and $targets.Count) {
-            $tv = $targets | Where-Object { $_.SizeRemaining -gt ($st.Bytes * 2 + 20GB) } | Select-Object -First 1
-            if ($tv) {
-                $dest = "$($tv.DriveLetter):\$env:USERNAME"
-                Add-Finding storage "kf-$($kf.Name)" ("Ordner »{0}« belegt {1} auf C:" -f $kf.Name, (Format-Bytes $st.Bytes)) 'low' ("Pfad: {0}`n{1:N0} Dateien" -f $kf.Path, $st.Files) ("Auf {0}: ({1}, {2} frei) verschieben – Windows findet den Ordner danach automatisch am neuen Ort." -f $tv.DriveLetter, $media["$($tv.DriveLetter)"].media, (Format-Bytes $tv.SizeRemaining)) @(
-                    New-Fix "move-folder:$($kf.Name)|$dest" ("Nach $dest\$($kf.Name) verschieben") -Risk medium -Confirm -Note 'Kopiert alles, prüft die Kopie und stellt Windows um. Der Explorer startet dabei neu. Die alte Kopie wird erst bei einem späteren Scan zum Löschen angeboten.'
-                ) $st.Bytes
-            }
-        }
         # Alte Kopie nach Umzug
         if ($kf.Path -ne $kf.Default -and (Test-Path -LiteralPath $kf.Default)) {
             $old = Get-DirStats $kf.Default
             if ($old.Bytes -gt 50MB) {
                 $Sync.Data["old-$($kf.Name)"] = @{ Old = $kf.Default; New = $kf.Path }
-                Add-Finding storage "kfold-$($kf.Name)" ("Alte Kopie von »{0}« noch auf C: ({1})" -f $kf.Name, (Format-Bytes $old.Bytes)) 'low' ("Alt: {0}`nNeu: {1}" -f $kf.Default, $kf.Path) 'Wird nur gelöscht, wenn jede Datei am neuen Ort vorhanden ist.' @(New-Fix "remove-oldcopy:$($kf.Name)" 'Alte Kopie löschen (nach Abgleich)' -Risk medium -Confirm) $old.Bytes
+                Add-Finding storage "kfold-$($kf.Name)" ("Alte Kopie von »{0}« noch auf {1} ({2})" -f $kf.Name, $kf.Default.Substring(0, 2), (Format-Bytes $old.Bytes)) 'low' ("Alt: {0}`nNeu: {1}" -f $kf.Default, $kf.Path) 'Wird nur gelöscht, wenn jede Datei am neuen Ort vorhanden ist.' @(New-Fix "remove-oldcopy:$($kf.Name)" 'Alte Kopie löschen (nach Abgleich)' -Risk medium -Confirm) $old.Bytes -Icon $kf.Default
             }
         }
     }
@@ -340,7 +336,7 @@ function Test-KnownFolders {
 function Test-Duplicates {
     $roots = @(@(Get-KnownFolders | ForEach-Object Path) + @("$env:USERPROFILE\OneDrive") | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique)
     # Zusätzlich Datenordner auf den anderen Laufwerken (ohne Spiele-/Systemordner)
-    foreach ($v in @(Get-VolumeCached | Where-Object { $_.DriveLetter -and $_.DriveLetter -ne 'C' -and $_.DriveType -eq 'Fixed' })) {
+    foreach ($v in @(Get-VolumeCached | Where-Object { $_.DriveLetter -and "$($_.DriveLetter)" -ne (Get-SysLetter) -and $_.DriveType -eq 'Fixed' })) {
         foreach ($d in @(Get-ChildItem "$($v.DriveLetter):\" -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '(?i)steam|games|spiele|epic|riot|xbox|blackdesert|origin|ubisoft|battle\.net|program|windows|\$|system volume|recovery|msocache|config\.msi|overwolf|curseforge|modrinth|minecraft|launcher|driver|amd|nvidia|intel' })) { $roots += $d.FullName }
     }
     $groups = [PcOpt.Fs]::Duplicates([string[]]$roots, 5MB)
@@ -357,7 +353,7 @@ function Test-Duplicates {
         $det = ($dupes | Sort-Object Bytes -Descending | Select-Object -First 20 | ForEach-Object { "{0,9}  behalten: {1}`n           doppelt:  {2}" -f (Format-Bytes $_.Bytes), $_.Keep, ($_.Remove -join ' | ') }) -join "`n"
         Add-Finding storage dupes ("{0} doppelte Dateien ({1} verschwendet)" -f $dupes.Count, (Format-Bytes $waste)) $sev $det 'Gleicher Inhalt (per Prüfsumme bestätigt; Dateien über 2 GB per Stichprobe an Anfang, Mitte und Ende). Die älteste Kopie bleibt, die anderen gehen in den Papierkorb.' @(New-Fix 'dupes-recycle' 'Duplikate in den Papierkorb' -Risk medium -Confirm -Note 'Landet im Papierkorb – wiederherstellbar.') $waste
     } else { Add-Finding storage dupes 'Keine doppelten großen Dateien in deinen Daten' 'ok' }
-    $wo = 'C:\Windows.old'
+    $wo = "$env:SystemDrive\Windows.old"
     if (Test-Path $wo) {
         $s = (Get-DirStats $wo).Bytes
         Add-Finding cleanup windows-old ("Alte Windows-Installation (Windows.old, {0})" -f (Format-Bytes $s)) 'low' '' 'Über Einstellungen → System → Speicher → Temporäre Dateien → »Vorherige Windows-Installation« löschen.' @(New-Fix 'open:ms-settings:storagepolicies' 'Speichereinstellungen öffnen') $s
@@ -373,10 +369,10 @@ function Test-Downloads {
     $ib = ($inst | Measure-Object Length -Sum).Sum
     if ($inst.Count) {
         $sev = 'info'; if ($ib -gt 2GB) { $sev = 'low' }
-        Add-Finding cleanup dl-installers ("{0} alte Installer/Archive in Downloads ({1})" -f $inst.Count, (Format-Bytes $ib)) $sev (($inst | Sort-Object Length -Descending | Select-Object -First 15 | ForEach-Object { '{0,9}  {1}' -f (Format-Bytes $_.Length), $_.Name }) -join "`n") 'Setup-Dateien und Archive älter als 30 Tage braucht man meist nicht mehr.' @(New-Fix 'installers-recycle' 'In den Papierkorb verschieben' -Confirm -Note 'Wiederherstellbar aus dem Papierkorb.') $ib
+        Add-Finding cleanup dl-installers ("{0} alte Installer/Archive in Downloads ({1})" -f $inst.Count, (Format-Bytes $ib)) $sev (($inst | Sort-Object Length -Descending | Select-Object -First 15 | ForEach-Object { '{0,9}  {1}' -f (Format-Bytes $_.Length), $_.Name }) -join "`n") 'Setup-Dateien und Archive älter als 30 Tage braucht man meist nicht mehr.' @(New-Fix 'installers-recycle' 'In den Papierkorb verschieben' -Confirm -Note 'Wiederherstellbar aus dem Papierkorb.') $ib -Icon $dl
     }
     if ($old.Bytes -gt 1GB) {
-        Add-Finding cleanup dl-old ("Downloads: {0} in Dateien älter als 6 Monate" -f (Format-Bytes $old.Bytes)) 'info' "$($old.Files) Dateien in $dl" 'Einmal durchsehen und Unnötiges löschen oder archivieren.' @(New-Fix "open:$dl" 'Downloads-Ordner öffnen')
+        Add-Finding cleanup dl-old ("Downloads: {0} in Dateien älter als 6 Monate" -f (Format-Bytes $old.Bytes)) 'info' "$($old.Files) Dateien in $dl" 'Einmal durchsehen und Unnötiges löschen oder archivieren.' @(New-Fix "open:$dl" 'Downloads-Ordner öffnen') -Icon $dl
     }
 }
 
@@ -567,7 +563,8 @@ function Test-Startup {
         } elseif ($exe) { $sigNote = "`nDatei existiert nicht mehr – toter Eintrag."; $isev = 'low' }
         $admin = $i.Scope -like 'HKLM*' -or $i.Scope -eq 'Folder-Common'
         $key = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($i.Scope)|$($i.Name)"))
-        Add-Finding startup "st-$key" "Autostart: $($i.Name)" $isev ("{0}{1}" -f $i.Cmd, $sigNote) '' @(New-Fix "startup-off:$key" 'Autostart abschalten' -Admin:$admin -Note 'Wie im Task-Manager – jederzeit wieder einschaltbar.')
+        $ico = ''; if ($exe -and $exe -match '(?i)\.(exe|lnk|ico)$' -and (Test-Path -LiteralPath $exe -ErrorAction SilentlyContinue)) { $ico = $exe }
+        Add-Finding startup "st-$key" "Autostart: $($i.Name)" $isev ("{0}{1}" -f $i.Cmd, $sigNote) '' @(New-Fix "startup-off:$key" 'Autostart abschalten' -Admin:$admin -Note 'Wie im Task-Manager – jederzeit wieder einschaltbar.') -Icon $ico
     }
     $off = @($items | Where-Object { -not $_.Enabled })
     foreach ($i in $off) {
@@ -713,7 +710,7 @@ $script:Bloat = 'McAfee|Norton|Avast|AVG |Avira|WildTangent|CCleaner|Driver Boos
 function Get-InstalledPrograms {
     $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
     Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and -not $_.SystemComponent -and -not $_.ParentKeyName } |
-        Select-Object DisplayName, DisplayVersion, Publisher, InstallLocation, EstimatedSize, UninstallString, QuietUninstallString, PSChildName, InstallDate -Unique
+        Select-Object DisplayName, DisplayVersion, Publisher, InstallLocation, EstimatedSize, UninstallString, QuietUninstallString, PSChildName, InstallDate, DisplayIcon -Unique
 }
 
 function Test-Software {
@@ -723,7 +720,7 @@ function Test-Software {
     Add-Finding software progs "$($progs.Count) Programme installiert" 'info' (($big | ForEach-Object { '{0,9}  {1}{2}' -f (Format-Bytes ($_.EstimatedSize * 1KB)), $_.DisplayName, $(if ($_.InstallLocation) { "  ($($_.InstallLocation))" }) }) -join "`n") 'Die größten Programme. Was du nicht mehr nutzt, deinstallieren.' @(New-Fix 'open:ms-settings:appsfeatures' 'Apps-Einstellungen öffnen')
     foreach ($p in $progs | Where-Object { $_.DisplayName -match $script:Bloat }) {
         $fx = @(); if ($p.UninstallString) { $fx = @(New-Fix "uninstall:$($p.PSChildName)" 'Deinstallieren' -Confirm -Note 'Läuft still im Hintergrund, wenn das Programm es erlaubt – sonst öffnet sich sein Deinstallationsfenster.') }
-        Add-Finding software "bloat-$($p.PSChildName)" "Unnötig/fragwürdig: $($p.DisplayName)" 'low' "$($p.Publisher) $($p.DisplayVersion)" 'Sogenannte »Optimierer«, Treiber-Updater, Fremd-Virenscanner und Toolbars schaden meist mehr als sie nützen.' $fx
+        Add-Finding software "bloat-$($p.PSChildName)" "Unnötig/fragwürdig: $($p.DisplayName)" 'low' "$($p.Publisher) $($p.DisplayVersion)" 'Sogenannte »Optimierer«, Treiber-Updater, Fremd-Virenscanner und Toolbars schaden meist mehr als sie nützen.' $fx -Icon (Get-ProgramIcon $p)
     }
     $dups = @($progs | Group-Object { ($_.DisplayName -replace '[\d\.\(\)x\-]+', '' -replace '\s+', ' ').Trim() } | Where-Object { $_.Count -gt 1 -and $_.Name -notmatch 'Visual C\+\+|Redistributable|Runtime|SDK|Update|Language|Sprach|Microsoft \.NET|Windows Driver|Driver Package|AMD|NVIDIA|Intel' })
     if ($dups.Count) { Add-Finding software prog-dups "$($dups.Count) Programme mehrfach in verschiedenen Versionen" 'info' (($dups | Select-Object -First 15 | ForEach-Object { $_.Group.DisplayName -join ' | ' }) -join "`n") 'Alte Versionen deinstallieren, wenn nicht mehr gebraucht.' }
@@ -853,6 +850,40 @@ function Test-Gaming {
 }
 
 # ================================================================ ABLAUF
+# Zeitlimits je Schritt in Sekunden (Standard 90). Großzügig über den gemessenen Laufzeiten, aber nie unbegrenzt.
+$script:StepLimits = @{ 'Dateisysteme' = 300; 'Datenmüll' = 240; 'Aufteilung' = 150; 'Duplikate' = 150; 'Updates' = 180; 'Systemdateien' = 300; 'Tiefenprüfung' = 120; 'Leistung & Updates' = 150 }
+
+# Arbeits-Runspace mit allen Engine-Funktionen; $Sync ist dieselbe (synchronisierte) Tabelle wie im Hauptablauf
+function New-StepWorker {
+    $rs = [RunspaceFactory]::CreateRunspace()
+    $rs.ApartmentState = 'STA'; $rs.ThreadOptions = 'ReuseThread'
+    $rs.Open()
+    $rs.SessionStateProxy.SetVariable('Sync', $Sync)
+    $ps = [PowerShell]::Create(); $ps.Runspace = $rs
+    $files = 'common.ps1', 'checks.ps1', 'layout.ps1', 'settings.ps1', 'debloat.ps1', 'hwdeep.ps1', 'fixes.ps1', 'plain.ps1'
+    [void]$ps.AddScript('param($d, $f) $ErrorActionPreference = ''Continue''; $ProgressPreference = ''SilentlyContinue''; foreach ($x in $f) { . (Join-Path $d $x) }').AddArgument($Sync.EngineDir).AddArgument($files)
+    $h = $ps.BeginInvoke()
+    if (-not $h.AsyncWaitHandle.WaitOne(60000)) { try { [void]$ps.BeginStop($null, $null) } catch {}; throw 'Engine-Dateien ließen sich nicht laden' }
+    [void]$ps.EndInvoke($h); $ps.Dispose()
+    @{ Runspace = $rs }
+}
+
+# Schritt im Arbeits-Runspace ausführen. Ergebnis @{ TimedOut; Error }. Bei Zeitüberschreitung wird der Runspace
+# aufgegeben und nicht abgewartet (ein hängender Systemaufruf lässt sich oft nicht sauber stoppen).
+function Invoke-StepWorker($W, [scriptblock]$Step, [int]$Seconds) {
+    $ps = [PowerShell]::Create(); $ps.Runspace = $W.Runspace
+    [void]$ps.AddScript('param($s) try { $null = & ([scriptblock]::Create($s)) } catch { "ERR|$($_.Exception.Message)`n$($_.InvocationInfo.PositionMessage)" }').AddArgument($Step.ToString())
+    $h = $ps.BeginInvoke()
+    if (-not $h.AsyncWaitHandle.WaitOne($Seconds * 1000)) {
+        try { [void]$ps.BeginStop($null, $null) } catch {}
+        return @{ TimedOut = $true; Error = $null }
+    }
+    $err = $null
+    try { $err = (@($ps.EndInvoke($h)) | Where-Object { "$_" -like 'ERR|*' } | ForEach-Object { "$_".Substring(4) }) -join "`n" } catch { $err = $_.Exception.Message }
+    $ps.Dispose()
+    @{ TimedOut = $false; Error = $(if ($err) { $err } else { $null }) }
+}
+
 function Invoke-FullScan {
     $Sync.Findings.Clear(); $Sync.Data = @{}; $Sync.FixResults = @{}
     $Sync.State = 'scanning'
@@ -897,15 +928,32 @@ function Invoke-FullScan {
     )
     Send-EngineLine ("@T|" + (($steps | ForEach-Object { $_[0] }) -join ";"))
     try { Start-WuSearch } catch { Write-PcLog "Windows-Update-Suche: $($_.Exception.Message)" }
+    # Jeder Schritt läuft in einem eigenen Arbeits-Runspace mit hartem Zeitlimit. Hängt ein Windows-Befehl
+    # (DISM, WMI, Aufgabenplanung …), wird der Schritt abgebrochen und der Scan geht mit einem frischen Runspace weiter.
+    $worker = $null
     for ($i = 0; $i -lt $steps.Count; $i++) {
-        $name = $steps[$i][0]
+        $name = $steps[$i][0]; $short = $name.Split('>')[-1]
+        $limit = if ($script:StepLimits.ContainsKey($short)) { $script:StepLimits[$short] } else { 90 }
         $Sync.Progress = [int]($i / $steps.Count * 100)
-        Send-EngineLine "@S|$i"
+        Send-EngineLine "@S|$i|$limit"
         $sw = [Diagnostics.Stopwatch]::StartNew(); $st = 'ok'
-        try { & $steps[$i][1] } catch { $st = 'err'; Add-Finding stability "err-$i" "Prüfung »$($name.Split('>')[-1])« fehlgeschlagen" 'info' "$($_.Exception.Message)`n$($_.InvocationInfo.PositionMessage)" }
+        if (-not $worker) { try { $worker = New-StepWorker } catch { Write-PcLog "Arbeits-Runspace: $($_.Exception.Message)" } }
+        if ($worker) {
+            $r = Invoke-StepWorker $worker $steps[$i][1] $limit
+            if ($r.TimedOut) {
+                $st = 'timeout'; $worker = $null
+                Add-Finding stability "timeout-$i" "Prüfung »$short« abgebrochen (Zeitlimit $limit s)" 'info' 'Ein Windows-Befehl hat nicht rechtzeitig geantwortet. Diese Prüfung wurde übersprungen, der Rest des Scans lief normal weiter. Meist hilft ein Neustart des PCs.'
+                Write-PcLog "${short}: nach $limit s abgebrochen – Windows hat nicht geantwortet"
+            } elseif ($r.Error) {
+                $st = 'err'; Add-Finding stability "err-$i" "Prüfung »$short« fehlgeschlagen" 'info' $r.Error
+            }
+        } else {
+            try { & $steps[$i][1] } catch { $st = 'err'; Add-Finding stability "err-$i" "Prüfung »$short« fehlgeschlagen" 'info' "$($_.Exception.Message)`n$($_.InvocationInfo.PositionMessage)" }
+        }
         Send-EngineLine ("@E|{0}|{1}|{2}" -f $i, [int]$sw.Elapsed.TotalMilliseconds, $st)
-        Write-PcLog ('{0} – {1:N1} s' -f $name.Split('>')[-1], $sw.Elapsed.TotalSeconds)
+        Write-PcLog ('{0} – {1:N1} s' -f $short, $sw.Elapsed.TotalSeconds)
     }
+    if ($worker) { try { $worker.Runspace.Dispose() } catch {} }
     try { Set-SimpleView } catch { Write-PcLog "Klartext-Schicht: $($_.Exception.Message)" }
     $scores = Get-Scores
     $report = [ordered]@{ time = (Get-Date).ToString('s'); duration = [int]((Get-Date) - $start).TotalSeconds; admin = [bool]$script:IsAdmin; system = $Sync.System; scores = $scores; groups = $Sync.GroupText; findings = @($Sync.Findings) }

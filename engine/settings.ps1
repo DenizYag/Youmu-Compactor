@@ -140,8 +140,9 @@ function Invoke-Undo([string[]]$Uids) {
                 }
                 'service' { Set-Service -Name $e.name -StartupType $e.old }
                 'junction' { Undo-GameMove $e.path $e.name }
+                'moved' { Undo-DataMove $e.path $e.name }
                 'task' { Enable-ScheduledTask -TaskPath $e.path -TaskName $e.name -ErrorAction Stop | Out-Null }
-                'feature' { Enable-WindowsOptionalFeature -Online -FeatureName $e.name -NoRestart -ErrorAction Stop | Out-Null }
+                'feature' { if ($null -eq (Invoke-NativeTimeout 'dism.exe' "/Online /Enable-Feature /FeatureName:$($e.name) /NoRestart /English" 300)) { throw 'Windows-Wartung hat nicht rechtzeitig geantwortet' } }
                 default { throw "nicht rückgängig zu machen" }
             }
             $e.undone = $true
@@ -184,7 +185,7 @@ function Test-Sensors {
         $ct = "$env:ProgramFiles\Core Temp\Core Temp.exe"; $hw = "$env:ProgramFiles\HWiNFO64\HWiNFO64.EXE"
         if (Test-Path $hw) { $fx += New-Fix "start-app:$hw" 'HWiNFO64 starten' -Note 'In HWiNFO: Einstellungen → »Shared Memory Support« anhaken, dann »Nur Sensoren«.' }
         if (Test-Path $ct) { $fx += New-Fix "start-app:$ct" 'Core Temp starten' }
-        Add-Finding hardware cpu-temp 'CPU-Temperatur nicht verfügbar' 'info' 'Windows selbst liefert für AMD-Ryzen-CPUs keine Temperatur.' 'Starte HWiNFO64 (mit »Shared Memory Support«) oder Core Temp, dann liest der Youmu Compactor die Werte mit aus – auch im Tab »Sensoren« und im Belastungstest.' $fx
+        Add-Finding hardware cpu-temp 'CPU-Temperatur nicht verfügbar' 'info' 'Windows selbst liefert für viele Prozessoren keine Temperatur.' 'Starte HWiNFO64 (mit »Shared Memory Support«) oder Core Temp, dann liest der Youmu Compactor die Werte mit aus – auch im Tab »Sensoren« und im Belastungstest.' $fx
     }
     if ($null -ne $Sync.Data.CpuLoad) { $ld = [int]$Sync.Data.CpuLoad; & $row 'CPU-Auslastung (Leerlauf)' "$ld %" (& $rate $ld 15 40 85) $(if ($ld -ge 40) { 'Hohe Grundlast: unter Aufgaben → Autostart und Dienste aufräumen, Prozesse mit viel CPU-Zeit prüfen.' } else { '' }) }
     $clk = [PcOpt.Sensors]::Find($l, 'cpuclock'); if ($clk) { & $row 'CPU-Takt' ('{0:N0} MHz' -f $clk.Value) 'info' '' }
@@ -290,11 +291,20 @@ function Test-Drivers {
     }
     Add-Finding software drv-overview 'Treiber-Übersicht (wichtige Komponenten)' 'info' ($lines -join "`n") 'Datum, Version und Anbieter der wichtigsten Treiber. »Microsoft« als Anbieter heißt: Windows-Standardtreiber statt Herstellertreiber.'
 
+    # Treiber automatisch über Windows Update: die Suche beim Scan (Test-Performance, Fund »drv-wu«) liefert die Liste.
+    # Hat sie nicht geantwortet, trotzdem die Aktion anbieten – sie sucht dann selbst (mit Zeitlimit).
+    $wuF = $Sync.Findings | Where-Object { $_.id -eq 'drv-wu' } | Select-Object -First 1
+    $wuFix = $null
+    if (-not $wuF) {
+        Add-Finding software drv-wu 'Treiber über Windows Update suchen und installieren' 'low' '' 'Die Suche beim Scan hat nicht rechtzeitig geantwortet. Die Aktion sucht erneut, lädt passende Herstellertreiber von Microsoft und installiert sie.' @(New-Fix 'wu-install:drivers' 'Treiber-Updates suchen und installieren' -Admin -Risk medium -Note 'Still im Hintergrund, höchstens 20 Minuten. Vorher wird ein Wiederherstellungspunkt erstellt; evtl. Neustart nötig.')
+        $wuFix = New-Fix 'wu-install:drivers' 'Treiber über Windows Update aktualisieren' -Admin -Risk medium -Note 'Still im Hintergrund, höchstens 20 Minuten.'
+    } elseif ($wuF.sev -ne 'ok') { $wuFix = New-Fix 'wu-install:drivers' 'Treiber über Windows Update aktualisieren' -Admin -Risk medium -Note 'Still im Hintergrund, höchstens 20 Minuten.' }
+
     # Generische Microsoft-Treiber für Hardware, die einen Herstellertreiber hat
     foreach ($g in 'Netzwerk', 'Audio') {
         foreach ($d in $groups[$g]) {
             if ($d.DriverProviderName -match 'Microsoft' -and $d.DeviceName -match 'Realtek|Intel|Killer|MediaTek') {
-                Add-Finding software "drv-generic-$($d.DeviceName)" ("Windows-Standardtreiber für {0}" -f $d.DeviceName) 'low' "Anbieter: $($d.DriverProviderName), $($d.DriverVersion)" 'Der Herstellertreiber (von der Mainboard-Seite) bringt oft mehr Funktionen und bessere Stabilität.' @(New-Fix "open:$(Get-BoardSupportUrl)" 'Mainboard-Supportseite öffnen')
+                Add-Finding software "drv-generic-$($d.DeviceName)" ("Windows-Standardtreiber für {0}" -f $d.DeviceName) 'low' "Anbieter: $($d.DriverProviderName), $($d.DriverVersion)" 'Der Herstellertreiber bringt oft mehr Funktionen und bessere Stabilität.' (@($wuFix) + @(New-Fix "open:$(Get-BoardSupportUrl)" ("Supportseite öffnen ({0})" -f (Get-PcVendor).Name)))
             }
         }
     }
@@ -304,7 +314,7 @@ function Test-Drivers {
     if ($cpu -match 'AMD') {
         $cs = $progs | Where-Object { $_.DisplayName -match 'AMD Chipset Software|AMD Chipsatz' } | Select-Object -First 1
         if (-not $cs) {
-            Add-Finding software drv-chipset 'AMD-Chipsatztreiber nicht installiert' 'medium' '' 'Für Ryzen wichtig: Energieverwaltung, Boost-Verhalten und Kernzuordnung. Direkt von AMD laden (»Chipsatz« + dein Mainboard-Chipsatz).' @(New-Fix 'open:https://www.amd.com/de/support/download/drivers.html' 'AMD-Treiberseite öffnen')
+            Add-Finding software drv-chipset 'AMD-Chipsatztreiber nicht installiert' 'medium' '' 'Für AMD-Prozessoren wichtig: Energieverwaltung, Boost-Verhalten und Kernzuordnung. Direkt von AMD laden (»Chipsatz« + dein Mainboard-Chipsatz).' @(New-Fix 'open:https://www.amd.com/de/support/download/drivers.html' 'AMD-Treiberseite öffnen')
         } else {
             $d = $null; if ($cs.InstallDate -match '^\d{8}$') { $d = [datetime]::ParseExact($cs.InstallDate, 'yyyyMMdd', $null) }
             $sev = if ($d -and $d -lt $now.AddYears(-1)) { 'low' } else { 'ok' }
@@ -313,9 +323,10 @@ function Test-Drivers {
     } elseif ($cpu -match 'Intel') {
         Add-Finding software drv-chipset 'Intel-Chipsatz: Treiber über Intel Driver & Support Assistant aktuell halten' 'info' '' '' @(New-Fix 'open:https://www.intel.de/content/www/de/de/support/detect.html' 'Intel-Assistent öffnen')
     }
-    # Grafiktreiber-Empfehlung
+    # Grafiktreiber-Empfehlung (ein winget-Treiberpaket des Herstellers hängt Test-ProgramUpdates als empfohlene Aktion vorne an)
     foreach ($g in $groups['Grafik']) {
         $age = if ($g.DriverDate) { [int]($now - $g.DriverDate).TotalDays } else { 0 }
+        if ($g.DeviceName -match 'NVIDIA') { $Sync.Data.GpuVendor = 'NVIDIA' } elseif ($g.DeviceName -match 'AMD|Radeon') { $Sync.Data.GpuVendor = 'AMD' } elseif ($g.DeviceName -match 'Intel|Arc') { if (-not $Sync.Data.GpuVendor) { $Sync.Data.GpuVendor = 'Intel' } }
         if ($g.DeviceName -match 'NVIDIA') {
             $app = Test-Path "$env:ProgramFiles\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe"
             $fx = if ($app) { @(New-Fix "start-app:$env:ProgramFiles\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe" 'NVIDIA App öffnen (Treiber-Update)') } else { @(New-Fix 'open:https://www.nvidia.com/de-de/software/nvidia-app/' 'NVIDIA App herunterladen') }
@@ -323,22 +334,47 @@ function Test-Drivers {
             Add-Finding software drv-gpu ("NVIDIA-Treiber {0} ({1} Tage alt)" -f $g.DriverVersion, $age) $sev '' $(if ($sev -ne 'ok') { 'NVIDIA veröffentlicht etwa monatlich Treiber mit Spiele-Optimierungen. In der NVIDIA App »Game Ready«-Treiber installieren (Studio-Treiber nur für Kreativ-Apps).' } else { 'Aktuell genug.' }) $fx
         } elseif ($g.DeviceName -match 'AMD|Radeon') {
             $sev = if ($age -gt 120) { 'low' } else { 'ok' }
-            Add-Finding software drv-gpu ("AMD-Grafiktreiber {0} ({1} Tage alt)" -f $g.DriverVersion, $age) $sev '' 'Über AMD Software: Adrenalin Edition aktualisieren (empfohlene, nicht optionale Version).' @(New-Fix 'open:https://www.amd.com/de/support/download/drivers.html' 'AMD-Treiberseite öffnen')
+            Add-Finding software drv-gpu ("AMD-Grafiktreiber {0} ({1} Tage alt)" -f $g.DriverVersion, $age) $sev '' $(if ($sev -ne 'ok') { 'In »AMD Software: Adrenalin Edition« unter »Treiber & Software« die empfohlene (nicht die optionale) Version installieren.' } else { 'Aktuell genug.' }) @(New-Fix 'open:https://www.amd.com/de/support/download/drivers.html' 'AMD-Treiberseite öffnen')
+        } elseif ($g.DeviceName -match 'Intel|Arc' -and -not ($Sync.Findings | Where-Object { $_.id -eq 'drv-gpu' })) {
+            $sev = if ($age -gt 180) { 'low' } else { 'ok' }
+            Add-Finding software drv-gpu ("Intel-Grafiktreiber {0} ({1} Tage alt)" -f $g.DriverVersion, $age) $sev '' $(if ($sev -ne 'ok') { 'Mit dem »Intel Driver & Support Assistant« die aktuelle Version installieren. Bei Notebooks liefert oft der PC-Hersteller angepasste Treiber.' } else { 'Aktuell genug.' }) @(New-Fix 'open:https://www.intel.de/content/www/de/de/support/detect.html' 'Intel-Assistent öffnen')
         }
     }
     # Uralte Drittanbieter-Treiber
     $old = @($drv | Where-Object { $_.DriverProviderName -and $_.DriverProviderName -notmatch 'Microsoft' -and $_.DriverDate -and $_.DriverDate -lt $now.AddYears(-5) -and $_.DeviceClass -in 'NET', 'DISPLAY', 'MEDIA', 'HDC', 'SCSIADAPTER', 'USB', 'BLUETOOTH', 'SYSTEM' } | Sort-Object DeviceName -Unique)
-    if ($old.Count) { Add-Finding software drv-old "$($old.Count) Treiber älter als 5 Jahre" 'low' (($old | Select-Object -First 20 | ForEach-Object { '{0:yyyy}  {1}  ({2} {3})' -f $_.DriverDate, $_.DeviceName, $_.DriverProviderName, $_.DriverVersion }) -join "`n") 'Auf der Hersteller-/Mainboard-Seite nach neueren Versionen schauen.' @(New-Fix "open:$(Get-BoardSupportUrl)" 'Mainboard-Supportseite öffnen') }
+    if ($old.Count) { Add-Finding software drv-old "$($old.Count) Treiber älter als 5 Jahre" 'low' (($old | Select-Object -First 20 | ForEach-Object { '{0:yyyy}  {1}  ({2} {3})' -f $_.DriverDate, $_.DeviceName, $_.DriverProviderName, $_.DriverVersion }) -join "`n") 'Windows Update kennt oft neuere, geprüfte Versionen; sonst auf der Supportseite des PC- bzw. Mainboard-Herstellers schauen.' (@($wuFix) + @(New-Fix "open:$(Get-BoardSupportUrl)" ("Supportseite öffnen ({0})" -f (Get-PcVendor).Name))) }
 }
 
-function Get-BoardSupportUrl {
-    $bb = Get-CimInstance Win32_BaseBoard
-    $p = [uri]::EscapeDataString(($bb.Product -replace '\s*\(.*\)', '').Trim())
-    switch -Regex ($bb.Manufacturer) {
-        'Gigabyte' { "https://www.gigabyte.com/de/Support/Search?kw=$p" }
-        'ASUS' { "https://www.asus.com/de/support/searchresult/?searchType=support&searchKey=$p" }
-        'Micro-Star|MSI' { "https://de.msi.com/search/$p" }
-        'ASRock' { "https://www.asrock.com/support/index.de.asp?cat=Download&os=All&s=$p" }
-        default { "https://www.google.com/search?q=$p+support+download" }
-    }
+# Hersteller-Tabelle (allgemein, keine Modellnamen im Code): Supportseite, BIOS-Taste, Update-Werkzeug.
+# oem = Komplett-PC/Notebook-Hersteller: dort zählt das PC-Modell (Win32_ComputerSystem), nicht das Mainboard.
+$script:VendorTable = @(
+    @{ rx = 'ASUS'; name = 'ASUS'; key = 'Entf oder F2'; flash = '»EZ Flash« (im BIOS unter »Tool«)'; url = 'https://www.asus.com/de/support/searchresult/?searchType=support&searchKey={0}' }
+    @{ rx = 'Micro-Star|^MSI'; name = 'MSI'; key = 'Entf'; flash = '»M-Flash«'; url = 'https://de.msi.com/search/{0}' }
+    @{ rx = 'Gigabyte'; name = 'Gigabyte'; key = 'Entf'; flash = '»Q-Flash«'; url = 'https://www.gigabyte.com/de/Support/Search?kw={0}' }
+    @{ rx = 'ASRock'; name = 'ASRock'; key = 'F2 oder Entf'; flash = '»Instant Flash« (im BIOS unter »Tool«)'; url = 'https://www.asrock.com/support/index.de.asp?cat=Download&os=All&s={0}' }
+    @{ rx = 'BIOSTAR'; name = 'Biostar'; key = 'Entf'; flash = '»BIO-Flasher«'; url = '' }
+    @{ rx = 'Dell'; name = 'Dell'; key = 'F2'; flash = 'das BIOS-Update-Programm von der Dell-Supportseite (läuft direkt unter Windows)'; url = 'https://www.dell.com/support/home/de-de'; oem = $true }
+    @{ rx = '^HP|Hewlett'; name = 'HP'; key = 'F10'; flash = 'HP Support Assistant oder das BIOS-Update-Programm von der HP-Seite'; url = 'https://support.hp.com/de-de/drivers'; oem = $true }
+    @{ rx = 'Lenovo'; name = 'Lenovo'; key = 'F1 oder F2'; flash = 'Lenovo Vantage oder das BIOS-Update-Programm von der Lenovo-Seite'; url = 'https://pcsupport.lenovo.com/de/de/'; oem = $true }
+    @{ rx = 'Acer'; name = 'Acer'; key = 'F2'; flash = 'das BIOS-Update-Programm von der Acer-Supportseite'; url = 'https://www.acer.com/de-de/support/drivers-and-manuals'; oem = $true }
+    @{ rx = 'Medion'; name = 'Medion'; key = 'F2 oder Entf'; flash = 'das BIOS-Update-Programm von der Medion-Supportseite'; url = 'https://www.medion.com/de/service/start/'; oem = $true }
+    @{ rx = 'Microsoft'; name = 'Microsoft Surface'; key = 'Lauter-Taste beim Einschalten gedrückt halten'; flash = 'Windows Update (Surface-Firmware kommt automatisch)'; url = 'https://support.microsoft.com/de-de/surface'; oem = $true }
+)
+
+# Hersteller/Modell aus WMI + passende Zeile der Tabelle (einmal pro Lauf)
+function Get-PcVendor {
+    if ($Sync.Data.Vendor) { return $Sync.Data.Vendor }
+    $bb = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue
+    $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+    $man = "$($bb.Manufacturer)".Trim(); $prod = ("$($bb.Product)" -replace '\s*\(.*\)', '').Trim()
+    $row = $script:VendorTable | Where-Object { $man -match $_.rx } | Select-Object -First 1
+    $csRow = $script:VendorTable | Where-Object { "$($cs.Manufacturer)" -match $_.rx } | Select-Object -First 1
+    if ($csRow -and ($csRow.oem -or -not $row)) { $row = $csRow; $man = "$($cs.Manufacturer)".Trim(); $prod = "$($cs.Model)".Trim() }
+    $name = if ($row) { $row.name } elseif ($man -and $man -notmatch '(?i)to be filled|default|system manufacturer') { $man } else { 'Hersteller' }
+    $url = if ($row -and $row.url) { $row.url -f [uri]::EscapeDataString($prod) } else { 'https://www.bing.com/search?q=' + [uri]::EscapeDataString(("$man $prod BIOS Treiber Support").Trim()) }
+    $v = @{ Name = $name; Product = $prod; Key = $(if ($row) { $row.key } else { 'Entf oder F2' }); Flash = $(if ($row) { $row.flash } else { 'das Update-Werkzeug laut Handbuch' }); Url = $url; Known = [bool]$row }
+    $Sync.Data.Vendor = $v
+    $v
 }
+
+function Get-BoardSupportUrl { (Get-PcVendor).Url }

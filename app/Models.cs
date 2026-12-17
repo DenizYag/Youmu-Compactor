@@ -12,6 +12,10 @@ record Finding(string Cat, string Id, string Title, string Sev, string Detail, s
     public string Todo { get; init; } = "";
     public string Pick { get; init; } = "";
     public bool Ready { get; init; }
+    /// Optional: Pfad zu exe/ico/Ordner, dessen echtes Symbol in der Aufgabenliste gezeigt wird.
+    public string Icon { get; init; } = "";
+    /// Optional: kurzer Untertitel (was passiert), getrennt vom »Warum«.
+    public string Sub { get; init; } = "";
 }
 record FixResult(bool Ok, string Msg);
 

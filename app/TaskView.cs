@@ -5,7 +5,7 @@ namespace YoumuCompactor;
 /// Eine Aufgabe in der einfachen Ansicht (ein Fund oder ein Bündel gleichartiger Funde).
 class TaskItem
 {
-    public string Key = "", Title = "", Why = "", Todo = "", Kind = "";
+    public string Key = "", Title = "", Why = "", Todo = "", Kind = "", Sub = "";
     public readonly List<Finding> Members = new();
     public readonly HashSet<string> Off = new();   // abgewählte Unterpunkte (Finding-Ids)
     public long Bytes;
@@ -13,10 +13,20 @@ class TaskItem
     public string Status = ""; public Color StatusColor = Theme.Mute;
     public string StatusMsg = "";
 
+    /// Vom Nutzer gewählte andere Aktion je Fund (Finding-Id → Fix-Id), z. B. »Verschieben« statt »Deinstallieren«.
+    public readonly Dictionary<string, string> Choice = new();
+    public string PickOf(Finding m) => Choice.TryGetValue(m.Id, out var c) && m.Fixes.Any(x => x.Id == c && x.Available) ? c : m.Pick;
+    public string Cat => Members.Count > 0 ? Members[0].Cat : "";
+    public string IconPath => Members.Select(m => m.Icon).FirstOrDefault(p => !string.IsNullOrWhiteSpace(p)) ?? "";
+    static bool IsAction(FixItem x) => !(x.Id.StartsWith("open:") || x.Id.StartsWith("run:") || x.Id.StartsWith("start-app:"));
+    /// Wählbare Aktionen eines Einzelfunds (nur wenn es mehr als eine gibt, wird eine Auswahl gezeigt).
+    public List<FixItem> Options => Members.Count == 1 && Kind is "auto" or "plan" or "ask" && Members[0].Pick.Length > 0
+        ? Members[0].Fixes.Where(x => x.Available && IsAction(x)).GroupBy(x => x.Id).Select(g => g.First()).ToList() : new();
+
     public bool Checkable => Kind is "auto" or "plan" or "ask" && Ready;
     public bool Ready => Members.Any(m => m.Ready && m.Pick.Length > 0);
-    public IEnumerable<Finding> Active => Members.Where(m => m.Ready && m.Pick.Length > 0 && !Off.Contains(m.Id));
-    public IEnumerable<string> FixIds => Active.Select(m => m.Pick).Distinct();
+    public IEnumerable<Finding> Active => Members.Where(m => m.Ready && PickOf(m).Length > 0 && !Off.Contains(m.Id));
+    public IEnumerable<string> FixIds => Active.Select(PickOf).Distinct();
     public bool WillRun => Checked && Checkable && Active.Any();
     public bool NeedsAdmin => Kind is "auto" or "plan" or "ask" && !Ready && Members.Any(m => m.Pick.Length > 0);
     public FixItem OpenFix => Members.SelectMany(m => m.Fixes).FirstOrDefault(x => x.Available && (x.Id.StartsWith("open:") || x.Id.StartsWith("run:") || x.Id.StartsWith("start-app:")));
@@ -27,7 +37,7 @@ class TaskItem
 /// Gezeichnete Aufgabenliste: Abschnitte, Haken in der Zeile, Klick klappt Details auf.
 class TaskList : PaintedControl
 {
-    public record Section(string Title, string Sub, Color Accent);
+    public record Section(string Title, string Sub, Color Accent, string Key = "");
     public readonly List<object> Rows = new();
     public bool Locked, Compact;
     public string EmptyTitle = "", EmptyBody = "";
@@ -36,11 +46,64 @@ class TaskList : PaintedControl
     public event Action<TaskItem> KeepClicked, OpenClicked;
 
     int scroll, contentH;
-    object hoverRow; Finding hoverMember; string hoverLink;
+    object hoverRow; Finding hoverMember; string hoverLink, hoverKey;
     readonly List<(RectangleF R, object Row)> layout = new();
     readonly List<(RectangleF R, TaskItem T, Finding M)> memberHits = new();
     readonly List<(RectangleF R, TaskItem T, string Link)> linkHits = new();
-    const int RowH = 60, SecH = 46, Gap = 6, MemH = 26, TextW0 = 54;
+    readonly List<(RectangleF R, Section S)> secHits = new();
+    readonly List<(RectangleF R, TaskItem T, string Fix)> chipHits = new();
+    const int RowH = 60, SecH = 46, Gap = 6, MemH = 26, TextW0 = 90, IcoX = 50, IcoS2 = 30;
+    bool iconPending;
+
+    public TaskList()
+    {
+        FileIcons.Loaded += OnIconLoaded;
+        Disposed += (_, _) => FileIcons.Loaded -= OnIconLoaded;
+    }
+    void OnIconLoaded()
+    {
+        if (iconPending || IsDisposed || !IsHandleCreated) return;
+        iconPending = true;
+        try { BeginInvoke(() => { iconPending = false; Invalidate(); }); } catch { iconPending = false; }
+    }
+
+    // ---- Kategorien: Reihenfolge nach Wichtigkeit, Symbol und Farbe je Bereich (Schlüssel wie engine/common.ps1 $script:Categories)
+    public static readonly string[] CatOrder = { "security", "stability", "cleanup", "storage", "performance", "startup", "software", "gaming", "network", "windows", "hardware" };
+    static readonly Dictionary<string, (string Glyph, Color C)> CatLook = new()
+    {
+        ["security"] = ("", Theme.Magenta), ["stability"] = ("", Theme.Orange), ["cleanup"] = ("", Theme.Cyan),
+        ["storage"] = ("", Theme.Violet), ["performance"] = ("", Theme.Lime), ["startup"] = ("", Theme.Amber),
+        ["software"] = ("", Theme.Violet), ["gaming"] = ("", Theme.Magenta), ["network"] = ("", Theme.Cyan),
+        ["windows"] = ("", Theme.Silver), ["hardware"] = ("", Theme.Lime),
+    };
+    public static (string Glyph, Color C) Look(string cat) => CatLook.TryGetValue(cat ?? "", out var v) ? v : ("", Theme.Mute);
+    static string KindTag(string kind) => kind switch { "auto" => "automatisch", "plan" => "umräumen", "ask" => "deine Entscheidung", "manual" => "selbst erledigen", _ => "" };
+
+    /// Baut die Zeilen der Aufgabenseite: je Kategorie eine Überschrift (mit »alle auswählen«), danach »Dein System« und »Behalten«.
+    public static List<object> Grouped(IEnumerable<TaskItem> tasks, Func<string, string> catName, string planSub)
+    {
+        var rows = new List<object>();
+        var all = tasks.ToList();
+        var act = all.Where(t => t.Kind is not ("report" or "kept")).ToList();
+        foreach (var g in act.GroupBy(t => t.Cat).OrderBy(g => { int i = Array.IndexOf(CatOrder, g.Key); return i < 0 ? 99 : i; }).ThenBy(g => g.Key))
+        {
+            var items = g.ToList();
+            var sub = string.Join("  ·  ", new[] { "auto", "plan", "ask", "manual" }.Select(k => (k, n: items.Count(t => t.Kind == k))).Where(x => x.n > 0).Select(x => $"{x.n} {KindTag(x.k)}"));
+            if (items.Any(t => t.Kind == "plan") && !string.IsNullOrWhiteSpace(planSub)) sub += "  ·  " + planSub;
+            var name = catName?.Invoke(g.Key);
+            if (string.IsNullOrWhiteSpace(name)) name = g.Key.Length > 0 ? g.Key : "Sonstiges";
+            rows.Add(new Section(name.ToUpperInvariant(), sub, Look(g.Key).C, "cat:" + g.Key)); rows.AddRange(items);
+        }
+        void Fixed(string kind, string title, string sub, Color c)
+        {
+            var items = all.Where(t => t.Kind == kind).ToList();
+            if (items.Count == 0) return;
+            rows.Add(new Section(title, sub, c, "kind:" + kind)); rows.AddRange(items);
+        }
+        Fixed("report", "DEIN SYSTEM", "Ausgelesene Werte zum Nachschauen – aufklappen.", Theme.Lime);
+        Fixed("kept", "BEHALTEN", "Wird nicht mehr vorgeschlagen.", Theme.Dim);
+        return rows;
+    }
 
     static readonly Font TitF = Theme.Ui(10.5f, FontStyle.Bold), WhyF = Theme.Ui(9f), BodyF = Theme.Ui(9.5f), HeadF = Theme.Ui(8f, FontStyle.Bold),
         SecF = Theme.Ui(8.5f, FontStyle.Bold), SubF = Theme.Ui(8.5f), SizeF = Theme.Ui(9.5f, FontStyle.Bold), StF = Theme.Ui(8.5f, FontStyle.Bold),
@@ -54,12 +117,30 @@ class TaskList : PaintedControl
 
     static int Measure(string s, Font f, int w) => string.IsNullOrWhiteSpace(s) ? 0 : TextRenderer.MeasureText(s, f, new Size(w, 10000), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
 
+    // ---- doppelte Texte: gleich (ohne Groß/Klein, Leerraum, Schlusspunkt) oder einer steckt ganz im anderen
+    static string Norm(string s) => System.Text.RegularExpressions.Regex.Replace((s ?? "").Trim().ToLowerInvariant(), @"\s+", " ").TrimEnd('.', '!', ' ', '…');
+    static bool Within(string inner, string outer) { var a = Norm(inner); var b = Norm(outer); return a.Length > 0 && b.Length > 0 && b.Contains(a); }
+    public static bool Dup(string a, string b) => Within(a, b) || Within(b, a);
+    /// Kerntext des Untertitels in der Zeile (ohne »n Punkte ·«).
+    static string SubCore(TaskItem t) => t.Members.Count > 1 ? FirstLine(t.Why) : t.Sub.Length > 0 ? FirstLine(t.Sub) : FirstLine(t.Kind == "manual" && t.Todo.Length > 0 ? t.Todo : t.Why);
+    /// Steht der Untertitel schon vollständig in einem aufgeklappten Textblock, wird er ausgeblendet.
+    bool SubRepeated(TaskItem t) => t.Expanded && t.Members.Count <= 1 && Blocks(t).Any(b => b.Head is "WARUM" or "WAS PASSIERT" or "SO GEHT'S" && Within(SubCore(t), b.Text));
+
     IEnumerable<(string Head, string Text, Color C, Font F)> Blocks(TaskItem t)
     {
         if (t.StatusMsg.Length > 0) yield return (t.StatusColor == Theme.Red ? "FEHLER" : "ERGEBNIS", t.StatusMsg, t.StatusColor, BodyF);
+        string sub = SubCore(t);
+        // Textblock, der nur den Untertitel wiederholt, entfällt
+        bool Show(string s) => !string.IsNullOrWhiteSpace(s) && !Within(s, sub);
         if (t.Kind == "report") { }
-        else if (t.Kind == "manual") { yield return ("SO GEHT'S", t.Todo, Theme.Amber, BodyF); if (t.Why != t.Todo && t.Why.Length > 0) yield return ("WARUM", t.Why, Theme.Mute, BodyF); }
-        else yield return (t.Kind == "ask" ? "WARUM" : "WAS PASSIERT", t.Why, Theme.Mute, BodyF);
+        else if (t.Kind == "manual")
+        {
+            string todo = t.Todo ?? "", why = t.Why ?? "";
+            if (Dup(todo, why)) { todo = Norm(todo).Length >= Norm(why).Length ? todo : why; why = ""; }
+            if (todo.Trim().Length > 0) yield return ("SO GEHT'S", todo, Theme.Amber, BodyF);   // Anleitung immer zeigen
+            if (Show(why)) yield return ("WARUM", why, Theme.Mute, BodyF);
+        }
+        else if (Show(t.Why)) yield return (t.Kind == "ask" ? "WARUM" : "WAS PASSIERT", t.Why, Theme.Mute, BodyF);
         if (t.NeedsAdmin) yield return ("HINWEIS", "Braucht Adminrechte: App schließen, neu öffnen und die Windows-Abfrage mit »Ja« bestätigen.", Theme.Amber, BodyF);
         if (t.ShowTech) yield return ("TECHNISCHE DETAILS", t.Tech, Theme.Dim, TechF);
     }
@@ -76,17 +157,19 @@ class TaskList : PaintedControl
         int h = 4, w = TextWidth;
         if (t.Kind == "report") h += ReportRows(t).Sum(r => RowHeight(r, w)) + 12;
         foreach (var b in Blocks(t)) if (!string.IsNullOrWhiteSpace(b.Text)) h += 18 + Measure(b.Text, b.F, w) + 10;
+        if (t.Options.Count >= 2) h += 18 + 36;
         if (t.Members.Count > 1) h += 20 + t.Members.Count * MemH + 8;
         h += Compact ? 6 : 36;
         return h;
     }
 
     readonly Dictionary<Section, int> secCount = new();
+    readonly Dictionary<Section, List<TaskItem>> secItems = new();
     void DoLayout()
     {
-        layout.Clear(); secCount.Clear(); int y = 4;
+        layout.Clear(); secCount.Clear(); secItems.Clear(); int y = 4;
         Section cur = null;
-        foreach (var r in Rows) { if (r is Section sc) { cur = sc; secCount[sc] = 0; } else if (cur != null) secCount[cur]++; }
+        foreach (var r in Rows) { if (r is Section sc) { cur = sc; secCount[sc] = 0; secItems[sc] = new(); } else if (cur != null) { secCount[cur]++; secItems[cur].Add((TaskItem)r); } }
         foreach (var r in Rows)
         {
             if (r is Section s) { int h = SecH + (string.IsNullOrEmpty(s.Sub) ? 0 : 18); layout.Add((new RectangleF(0, y, Width - 14, h), r)); y += h; }
@@ -106,15 +189,49 @@ class TaskList : PaintedControl
         var p = e.Location;
         var mh = memberHits.FirstOrDefault(x => x.R.Contains(p)); var lh = linkHits.FirstOrDefault(x => x.R.Contains(p));
         var row = layout.FirstOrDefault(x => x.Row is TaskItem && Shift(x.R).Contains(p)).Row;
-        if (row != hoverRow || mh.M != hoverMember || lh.Link != hoverLink) { hoverRow = row; hoverMember = mh.M; hoverLink = lh.Link; Invalidate(); }
-        Cursor = row != null ? Cursors.Hand : Cursors.Default;
+        var sh = secHits.FirstOrDefault(x => x.R.Contains(p)); var ch = chipHits.FirstOrDefault(x => x.R.Contains(p));
+        string key = sh.S != null ? "sec:" + sh.S.Key : ch.T != null ? "chip:" + ch.T.Key + "|" + ch.Fix : null;
+        if (row != hoverRow || mh.M != hoverMember || lh.Link != hoverLink || key != hoverKey) { hoverRow = row; hoverMember = mh.M; hoverLink = lh.Link; hoverKey = key; Invalidate(); }
+        Cursor = row != null || key != null ? Cursors.Hand : Cursors.Default;
     }
-    protected override void OnMouseLeave(EventArgs e) { hoverRow = null; hoverMember = null; hoverLink = null; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { hoverRow = null; hoverMember = null; hoverLink = null; hoverKey = null; Invalidate(); }
+
+    /// Zustand des »alle auswählen«-Hakens: -1 = nichts wählbar, 0 = keine, 1 = teilweise, 2 = alle.
+    int SecState(Section s)
+    {
+        if (!secItems.TryGetValue(s, out var items)) return -1;
+        var c = items.Where(t => t.Checkable).ToList();
+        if (c.Count == 0) return -1;
+        int on = c.Count(t => t.Checked && t.Active.Any());
+        return on == 0 ? 0 : on == c.Count ? 2 : 1;
+    }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
         Focus();
         var p = e.Location;
+        var sh = secHits.FirstOrDefault(x => x.R.Contains(p));
+        if (sh.S != null)
+        {
+            if (!Locked && secItems.TryGetValue(sh.S, out var items))
+            {
+                bool all = SecState(sh.S) == 2;
+                foreach (var it in items.Where(x => x.Checkable)) { it.Checked = !all; if (it.Checked && !it.Active.Any()) it.Off.Clear(); }
+                CheckedChanged?.Invoke();
+            }
+            Invalidate(); return;
+        }
+        var ch = chipHits.FirstOrDefault(x => x.R.Contains(p));
+        if (ch.T != null)
+        {
+            if (!Locked && ch.T.Members.Count == 1)
+            {
+                var m = ch.T.Members[0];
+                if (ch.Fix == m.Pick) ch.T.Choice.Remove(m.Id); else ch.T.Choice[m.Id] = ch.Fix;
+                CheckedChanged?.Invoke();
+            }
+            Invalidate(); return;
+        }
         var lh = linkHits.FirstOrDefault(x => x.R.Contains(p));
         if (lh.T != null)
         {
@@ -137,7 +254,7 @@ class TaskList : PaintedControl
         var hit = layout.FirstOrDefault(x => x.Row is TaskItem && Shift(x.R).Contains(p));
         if (hit.Row is not TaskItem t) return;
         var r = Shift(hit.R);
-        if (p.X < r.X + 52 && p.Y < r.Y + RowH)
+        if (p.X < r.X + IcoX - 2 && p.Y < r.Y + RowH)
         {
             if (t.Checkable && !Locked) { t.Checked = !t.Checked; if (t.Checked && !t.Active.Any()) t.Off.Clear(); CheckedChanged?.Invoke(); }
             Invalidate(); return;
@@ -145,10 +262,17 @@ class TaskList : PaintedControl
         if (p.Y < r.Y + RowH) { t.Expanded = !t.Expanded; Relayout(); }
     }
 
-    void Check(Graphics g, RectangleF cb, bool on, bool hov, float rad = 6)
+    void Check(Graphics g, RectangleF cb, bool on, bool hov, float rad = 6, bool partial = false)
     {
         using var cp = Theme.Round(cb, rad);
-        if (on)
+        if (partial && !on)
+        {
+            using (var pp = new Pen(Theme.Cyan, 1.6f)) g.DrawPath(pp, cp);
+            var inner = RectangleF.Inflate(cb, -cb.Width * 0.27f, -cb.Height * 0.27f);
+            using var ip = Theme.Round(inner, Math.Max(1.5f, rad * 0.5f));
+            using var gb = new LinearGradientBrush(inner, Theme.Cyan, Theme.Magenta, 45f); g.FillPath(gb, ip);
+        }
+        else if (on)
         {
             using var gb = new LinearGradientBrush(cb, Theme.Cyan, Theme.Magenta, 45f); g.FillPath(gb, cp);
             Txt.Draw(g, "", cb.Width > 18 ? IcoF : IcoS, Rectangle.Round(cb), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
@@ -160,7 +284,7 @@ class TaskList : PaintedControl
     {
         var g = e.Graphics; Theme.Hq(g);
         if (Compact) g.Clear(BackColor); else Deco.Backdrop(g, this);
-        memberHits.Clear(); linkHits.Clear();
+        memberHits.Clear(); linkHits.Clear(); secHits.Clear(); chipHits.Clear();
         if (Rows.Count == 0 && !Compact && EmptyTitle.Length > 0) { EmptyState.Scene(g, ClientRectangle, EmptyTitle, EmptyBody, EmptyMood); return; }
         int tw = TextWidth;
         for (int i = 0; i < layout.Count; i++)
@@ -173,7 +297,21 @@ class TaskList : PaintedControl
                 using (var b = new SolidBrush(s.Accent)) g.FillRectangle(b, r.X + 2, r.Y + 22, 3, 14);
                 var cnt = secCount.GetValueOrDefault(s);
                 Txt.Draw(g, s.Title, SecF, new Point((int)r.X + 12, (int)r.Y + 21), s.Accent);
-                Txt.Draw(g, cnt.ToString(), SecF, new Point((int)r.X + 14 + TextRenderer.MeasureText(s.Title, SecF).Width, (int)r.Y + 21), Theme.Dim);
+                int cx = (int)r.X + 14 + TextRenderer.MeasureText(s.Title, SecF).Width;
+                Txt.Draw(g, cnt.ToString(), SecF, new Point(cx, (int)r.Y + 21), Theme.Dim);
+                long sbytes = s.Key.StartsWith("cat:") && secItems.TryGetValue(s, out var sit) ? sit.Sum(t => t.ActiveBytes) : 0;
+                if (sbytes > 0) Txt.Draw(g, "·  " + Theme.Fmt(sbytes), SecF, new Point(cx + TextRenderer.MeasureText(cnt.ToString(), SecF).Width + 4, (int)r.Y + 21), Theme.Cyan);
+                int st = s.Key.StartsWith("cat:") ? SecState(s) : -1;
+                if (st >= 0)
+                {
+                    bool sh = hoverKey == "sec:" + s.Key;
+                    var scb = new RectangleF(r.Right - 39, r.Y + 18, 18, 18);
+                    const string lbl = "alle auswählen";
+                    int lw = TextRenderer.MeasureText(lbl, SubF).Width;
+                    Txt.Draw(g, lbl, SubF, new Rectangle((int)scb.X - lw - 6, (int)scb.Y, lw + 2, 18), sh ? Theme.Cyan : Theme.Mute, TextFormatFlags.VerticalCenter);
+                    Check(g, scb, st == 2, sh, 5, st == 1);
+                    secHits.Add((new RectangleF(scb.X - lw - 10, scb.Y - 4, lw + 34, 26), s));
+                }
                 if (!string.IsNullOrEmpty(s.Sub)) Txt.Draw(g, s.Sub, SubF, new Rectangle((int)r.X + 12, (int)r.Y + 40, (int)r.Width - 20, 18), Theme.Mute, TextFormatFlags.EndEllipsis);
                 continue;
             }
@@ -191,19 +329,40 @@ class TaskList : PaintedControl
                 var (glyph, gc) = t.Kind switch { "manual" => ("", Theme.Amber), "report" => ("", Theme.Lime), "kept" => ("", Theme.Dim), _ => ("", Theme.Dim) };
                 Txt.Draw(g, glyph, IcoF, Rectangle.Round(cb), gc, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             }
+            // echtes Programm-/Ordnersymbol (im Hintergrund geladen), sonst Symbol der Kategorie
+            {
+                var ir = new RectangleF(r.X + IcoX, r.Y + RowH / 2f - IcoS2 / 2f, IcoS2, IcoS2);
+                var (cg, cc) = Look(t.Cat);
+                using (var tp = Theme.Round(ir, 8)) { using var tb = new SolidBrush(Theme.A(cc, kept ? 14 : 26)); g.FillPath(tb, tp); using var tpen = new Pen(Theme.A(cc, kept ? 40 : 70)); g.DrawPath(tpen, tp); }
+                var bmp = FileIcons.Get(t.IconPath);
+                if (bmp != null)
+                {
+                    var im = g.InterpolationMode; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    var dr = RectangleF.Inflate(ir, -3, -3);
+                    if (kept) { using var ia = new System.Drawing.Imaging.ImageAttributes(); ia.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = 0.45f }); g.DrawImage(bmp, Rectangle.Round(dr), 0, 0, bmp.Width, bmp.Height, GraphicsUnit.Pixel, ia); }
+                    else g.DrawImage(bmp, dr);
+                    g.InterpolationMode = im;
+                }
+                else Txt.Draw(g, cg, IcoF, Rectangle.Round(ir), kept ? Theme.Dim : cc, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
             int right = 18, tx = TextW0;
             long bytes = t.ActiveBytes;
             string size = bytes > 0 ? Theme.Fmt(bytes) : "";
             int sw = size.Length > 0 ? TextRenderer.MeasureText(size, SizeF).Width + 8 : 0;
-            int stw = t.Status.Length > 0 ? TextRenderer.MeasureText(t.Status, StF).Width + 12 : 0;
+            int stw = t.Status.Length > 0 ? TextRenderer.MeasureText(t.Status, StF).Width + 12
+                : t.NeedsAdmin ? 112 : KindTag(t.Kind) is { Length: > 0 } kt ? TextRenderer.MeasureText(kt, StF).Width + 12 : 0;
             int w2 = (int)r.Width - tx - right - Math.Max(sw, stw) - 22;
             Txt.Draw(g, t.Title, TitF, new Rectangle((int)r.X + tx, (int)r.Y + 10, w2, 22), kept ? Theme.Dim : Theme.Text, TextFormatFlags.EndEllipsis);
             int on = t.Active.Count();
-            var sub = t.Members.Count > 1 ? $"{(on < t.Members.Count(m => m.Ready) ? $"{on} von {t.Members.Count}" : t.Members.Count.ToString())} Punkte · {FirstLine(t.Why)}" : FirstLine(t.Kind == "manual" && t.Todo.Length > 0 ? t.Todo : t.Why);
+            var sub = t.Members.Count > 1 ? $"{(on < t.Members.Count(m => m.Ready) ? $"{on} von {t.Members.Count}" : t.Members.Count.ToString())} Punkte · {FirstLine(t.Why)}" : SubRepeated(t) ? "" : SubCore(t);
+            // gewählte andere Aktion (z. B. »Verschieben« statt »Deinstallieren«) im Untertitel sichtbar machen
+            if (t.Members.Count == 1 && t.PickOf(t.Members[0]) != t.Members[0].Pick && t.Members[0].Fixes.FirstOrDefault(x => x.Id == t.PickOf(t.Members[0])) is { } alt)
+                sub = "Gewählt: " + alt.Label + (sub.Length > 0 ? "  ·  " + sub : "");
             Txt.Draw(g, sub, WhyF, new Rectangle((int)r.X + tx, (int)r.Y + 33, w2, 18), kept ? Theme.Dim : Theme.Mute, TextFormatFlags.EndEllipsis);
             if (size.Length > 0) Txt.Draw(g, size, SizeF, new Rectangle((int)r.Right - right - 22 - sw, (int)r.Y + 10, sw, 22), kept ? Theme.Dim : Theme.Cyan, TextFormatFlags.Right);
             if (t.Status.Length > 0) Txt.Draw(g, t.Status, StF, new Rectangle((int)r.Right - right - 22 - stw, (int)r.Y + 33, stw, 18), t.StatusColor, TextFormatFlags.Right);
             else if (t.NeedsAdmin) Txt.Draw(g, "Admin nötig", StF, new Rectangle((int)r.Right - right - 122, (int)r.Y + 33, 100, 18), Theme.Dim, TextFormatFlags.Right);
+            else if (KindTag(t.Kind) is { Length: > 0 } tag) Txt.Draw(g, tag, StF, new Rectangle((int)r.Right - right - 172, (int)r.Y + 33, 150, 18), Theme.Dim, TextFormatFlags.Right);
             Txt.Draw(g, t.Expanded ? "" : "", IcoS, new Rectangle((int)r.Right - 30, (int)r.Y + 20, 18, 18), hov || t.Expanded ? Theme.Cyan : Theme.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             if (!t.Expanded) continue;
 
@@ -240,6 +399,33 @@ class TaskList : PaintedControl
                 int h = Measure(b.Text, b.F, tw);
                 Txt.Draw(g, b.Text, b.F, new Rectangle(x, y + 2, tw, h + 2), b.F == TechF && t.Kind != "report" ? Theme.Mute : Theme.Text, TextFormatFlags.WordBreak);
                 y += h + 10;
+            }
+            if (t.Options is { Count: >= 2 } opts)
+            {
+                // Auswahl der Aktion, z. B. »Deinstallieren (empfohlen)« / »Nach D:\Spiele verschieben«
+                Txt.Draw(g, "WAS SOLL PASSIEREN?", HeadF, new Point(x, y + 4), Theme.Cyan); y += 18;
+                var m0 = t.Members[0]; string cur = t.PickOf(m0);
+                int ox = x;
+                foreach (var o in opts)
+                {
+                    string label = o.Label + (o.Id == m0.Pick ? "  (empfohlen)" : "");
+                    int w = TextRenderer.MeasureText(label, LinkF).Width + 34;
+                    if (ox > x && ox + w > x + tw) break;   // passt nicht mehr in die Zeile
+                    var cr = new RectangleF(ox - 4, y + 4, w, 26);
+                    bool sel = o.Id == cur, chov = hoverKey == "chip:" + t.Key + "|" + o.Id;
+                    using (var cp = Theme.Round(cr, 13))
+                    {
+                        using var cbr = new SolidBrush(sel ? Theme.A(Theme.Cyan, 40) : chov ? Theme.Hover : Theme.Surface); g.FillPath(cbr, cp);
+                        using var cpen = new Pen(sel ? Theme.Cyan : chov ? Theme.A(Theme.Cyan, 150) : Theme.Line, sel ? 1.4f : 1f); g.DrawPath(cpen, cp);
+                    }
+                    var dot = new RectangleF(ox + 6, y + 12, 10, 10);
+                    if (sel) { using var db = new LinearGradientBrush(dot, Theme.Cyan, Theme.Magenta, 45f); g.FillEllipse(db, dot); }
+                    else { using var dp = new Pen(Theme.Mute, 1.2f); g.DrawEllipse(dp, dot); }
+                    Txt.Draw(g, label, LinkF, new Rectangle(ox + 22, (int)cr.Y, w - 24, 26), sel ? Theme.Cyan : Theme.Text, TextFormatFlags.VerticalCenter);
+                    chipHits.Add((cr, t, o.Id));
+                    ox += w + 8;
+                }
+                y += 36;
             }
             if (t.Members.Count > 1)
             {
@@ -302,11 +488,17 @@ class FixConfirm : Form
     public static bool Ask(IWin32Window owner, List<TaskItem> items, string footer)
     {
         // Stand merken, damit »Abbrechen« nichts verändert
-        var snap = items.ToDictionary(t => t, t => (t.Checked, Off: t.Off.ToList(), t.Expanded));
+        var snap = items.ToDictionary(t => t, t => (t.Checked, Off: t.Off.ToList(), t.Expanded, Choice: t.Choice.ToList()));
         foreach (var t in items) t.Expanded = false;
         using var d = new FixConfirm(items, footer);
         bool ok = d.ShowDialog(owner) == DialogResult.OK;
-        foreach (var (t, s) in snap) { t.Expanded = s.Expanded; if (!ok) { t.Checked = s.Checked; t.Off.Clear(); foreach (var o in s.Off) t.Off.Add(o); } }
+        foreach (var (t, s) in snap)
+        {
+            t.Expanded = s.Expanded;
+            if (ok) continue;
+            t.Checked = s.Checked; t.Off.Clear(); foreach (var o in s.Off) t.Off.Add(o);
+            t.Choice.Clear(); foreach (var c in s.Choice) t.Choice[c.Key] = c.Value;
+        }
         return ok && items.Any(t => t.WillRun);
     }
 

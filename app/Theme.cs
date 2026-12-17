@@ -297,11 +297,19 @@ class NeonButton : Control
         {
             using var gf = Theme.Icon(11f);
             var gs = TextRenderer.MeasureText(Glyph, gf);
-            var ts = TextRenderer.MeasureText(Text, Font);
-            int total = gs.Width + ts.Width - 4, x0 = (int)(r.X + (r.Width - total) / 2);
+            // Schrift verkleinern, bis Symbol + Text mit Rand in den Knopf passen (sonst ragt der Text rechts hinaus)
+            var font = Font; Font? small = null;
+            var ts = TextRenderer.MeasureText(Text, font, Size.Empty, TextFormatFlags.NoPadding);
+            while (gs.Width + ts.Width + 6 > r.Width - 14 && font.Size > 7.5f)
+            {
+                small?.Dispose(); small = new Font(Font.FontFamily, font.Size - 0.5f, Font.Style); font = small;
+                ts = TextRenderer.MeasureText(Text, font, Size.Empty, TextFormatFlags.NoPadding);
+            }
+            int total = gs.Width + 6 + ts.Width, x0 = (int)(r.X + (r.Width - total) / 2);
             Txt.Draw(g, Glyph, gf, new Rectangle(x0, (int)r.Y, gs.Width, (int)r.Height), Primary ? Color.White : acc, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-            textRect = new Rectangle(x0 + gs.Width + 2, (int)r.Y, ts.Width + 4, (int)r.Height);
-            Txt.Draw(g, Text, Font, textRect, fc, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+            textRect = new Rectangle(x0 + gs.Width + 6, (int)r.Y, ts.Width + 2, (int)r.Height);
+            Txt.Draw(g, Text, font, textRect, fc, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPadding);
+            small?.Dispose();
         }
         else Txt.Draw(g, Text, Font, textRect, fc, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
     }

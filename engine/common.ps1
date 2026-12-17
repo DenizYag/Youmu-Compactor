@@ -311,12 +311,14 @@ function Add-Finding {
     param(
         [string]$Cat, [string]$Id, [string]$Title,
         [ValidateSet('ok', 'info', 'low', 'medium', 'high', 'critical')][string]$Sev = 'info',
-        [string]$Detail = '', [string]$Rec = '', [object[]]$Fixes = @(), [int64]$Bytes = 0
+        [string]$Detail = '', [string]$Rec = '', [object[]]$Fixes = @(), [int64]$Bytes = 0, [string]$Icon = ''
     )
-    [void]$Sync.Findings.Add([ordered]@{
+    $f = [ordered]@{
         cat = $Cat; id = $Id; title = $Title; sev = $Sev; detail = $Detail; rec = $Rec
         fixes = @($Fixes | Where-Object { $_ }); bytes = $Bytes
-    })
+    }
+    if ($Icon) { $f.icon = $Icon }   # Pfad zu exe/ico/Ordner: die App zeigt dessen echtes Symbol
+    [void]$Sync.Findings.Add($f)
 }
 
 function New-Fix {

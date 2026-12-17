@@ -185,7 +185,8 @@ class ScanView : Control, Deco.IBackdrop
         if (bw >= 220)
         {
             var mood = !Running ? (Steps.Any(s => s.State == 3) ? Mascot.Mood.Worried : Mascot.Mood.Happy) : Mascot.Mood.Busy;
-            YoumuArt.Avatar(g, new RectangleF(ax, 20, 56, 56), mood == Mascot.Mood.Worried ? Theme.Amber : Theme.Cyan);
+            // Gesichts-Ausschnitt des zweiten Bildes (falls vorhanden), bei Fehler leicht bernsteinfarben getönt
+            YoumuArt.Avatar(g, new RectangleF(ax, 20, 56, 56), mood == Mascot.Mood.Worried ? Theme.Amber : Theme.Cyan, YoumuArt.Alt, YoumuArt.Alt > 0, mood == Mascot.Mood.Worried ? Theme.A(Theme.Amber, 90) : default);
             using var cf2 = Theme.Ui(9f);
             Deco.Bubble(g, new RectangleF(bx, 14, Math.Min(bw, 460), 70), Comment(cur), mood == Mascot.Mood.Worried ? Theme.Amber : Theme.Cyan, 'L', cf2);
         }
@@ -203,15 +204,33 @@ class ScanView : Control, Deco.IBackdrop
         }
     }
 
-    static readonly Dictionary<string, string> GroupLine = new()
+    /// Kurzer Satz je Schritt (Verb zuerst, »gerade« wird nach dem ersten Wort eingefügt). Fehlt ein Schritt: »Prüfe <Schritt>«.
+    static readonly Dictionary<string, string> StepLine = new()
     {
-        ["Hardware"] = "Prüfe gerade die Hardware",
-        ["Laufwerke"] = "Prüfe gerade Laufwerke",
-        ["System"] = "Suche gerade Datenmüll",
-        ["Sicherheit"] = "Prüfe gerade den Schutz",
-        ["Software"] = "Prüfe gerade Programme & Treiber",
-        ["Stabilität"] = "Prüfe gerade Systemdateien",
+        ["Systemübersicht"] = "Lese die Systemübersicht", ["Prozessor"] = "Prüfe den Prozessor", ["Arbeitsspeicher"] = "Prüfe den Arbeitsspeicher",
+        ["Laufwerks-Gesundheit"] = "Prüfe die Laufwerks-Gesundheit", ["Grafikkarte"] = "Prüfe die Grafikkarte", ["Sensoren"] = "Lese die Sensoren",
+        ["Hardware-Fehler"] = "Suche Hardware-Fehler", ["Geräte"] = "Prüfe die Geräte", ["BIOS"] = "Prüfe das BIOS", ["Tiefenprüfung"] = "Mache die Tiefenprüfung",
+        ["Akku"] = "Prüfe den Akku", ["Speicherplatz"] = "Messe den Speicherplatz", ["TRIM"] = "Prüfe TRIM", ["Dateisysteme"] = "Prüfe die Dateisysteme",
+        ["Benutzerordner"] = "Schaue in die Benutzerordner", ["Programmliste"] = "Lese die Programmliste", ["Spiele"] = "Suche Spiele",
+        ["Aufteilung"] = "Prüfe die Aufteilung der Laufwerke", ["Duplikate"] = "Vergleiche Duplikate", ["Downloads"] = "Durchsuche die Downloads",
+        ["Datenmüll"] = "Suche Datenmüll", ["Leistung & Updates"] = "Prüfe Leistung & Updates", ["Autostart"] = "Prüfe den Autostart",
+        ["Aufgaben"] = "Prüfe geplante Aufgaben", ["Dienste"] = "Prüfe die Dienste", ["Schutz"] = "Prüfe den Schutz", ["Netzwerk"] = "Teste das Netzwerk",
+        ["Windows-Einstellungen"] = "Prüfe Windows-Einstellungen", ["Entschlacken"] = "Suche vorinstallierten Ballast", ["Programme"] = "Prüfe Programme",
+        ["Treiber"] = "Prüfe die Treiber", ["Ungenutzte Programme"] = "Suche ungenutzte Programme", ["Updates"] = "Suche Programm-Updates",
+        ["Systemdateien"] = "Prüfe Systemdateien", ["Gaming"] = "Prüfe Gaming-Einstellungen",
     };
+
+    /// Satz zum aktuellen Schritt, z. B. »Suche gerade Datenmüll«.
+    static string Now(ScanStep s, bool scan)
+    {
+        var l = scan ? (StepLine.TryGetValue(s.Name, out var x) ? x : "Prüfe " + s.Name) : "Erledige " + s.Name;
+        int sp = l.IndexOf(' ');
+        return sp > 0 ? l[..sp] + " gerade" + l[sp..] : l;
+    }
+
+    /// Läuft der Schritt deutlich länger als üblich (ab ~60 s)?
+    public static bool Slow(ScanStep s) => s is { State: 1 } && s.LiveMs > Math.Max(60000, s.ExpectedMs * 1.5);
+    public ScanStep Current => Steps.FirstOrDefault(s => s.State == 1);
 
     string Comment(ScanStep cur)
     {
@@ -219,13 +238,12 @@ class ScanView : Control, Deco.IBackdrop
         {
             int err = Steps.Count(s => s.State == 3);
             return Mode == "scan"
-                ? (err == 0 ? $"Fertig – {Steps.Count} Prüfungen in {Theme.Dur(Steps.Sum(s => s.ElapsedMs) / 1000)}." : $"Fertig, {err} mit Fehler (siehe Protokoll).")
+                ? (err == 0 ? $"Fertig – {Steps.Count} Prüfungen in {Theme.Dur(Steps.Sum(s => s.ElapsedMs) / 1000)}." : $"Fertig, {err} mit Fehler oder Zeitlimit (siehe Protokoll).")
                 : (err == 0 ? "Alles erledigt!" : $"Erledigt, {err} mit Fehler.");
         }
         int pct = (int)Math.Round(Estimate().Pct * 100);
         if (cur == null) return Mode == "scan" ? $"Gleich geht's los … {pct} %" : $"Lege los … {pct} %";
-        if (Mode != "scan") return $"Erledige: {cur.Group} … {pct} %";
-        return $"{(GroupLine.TryGetValue(cur.Group, out var l) ? l : "Prüfe gerade " + cur.Name)} … {pct} %";
+        return Slow(cur) ? $"{Now(cur, Mode == "scan")} – dauert etwas länger … {pct} %" : $"{Now(cur, Mode == "scan")} … {pct} %";
     }
 
     /// Kurzer Status für Youmus Sprechblase in der Seitenleiste.
@@ -288,7 +306,7 @@ class ScanView : Control, Deco.IBackdrop
                 live.Add(Rectangle.Intersect(new Rectangle((int)r.X + 10, (int)y, (int)r.Width - 20, RowH), new Rectangle(0, Head, Width, Height - Head)));
                 var frac = Math.Min(0.95, s.LiveMs / s.ExpectedMs);
                 var rem = Math.Max(1, (s.ExpectedMs - s.LiveMs) / 1000);
-                var t = s.LiveMs > s.ExpectedMs ? "gleich" : $"~{Theme.Dur(rem)}";
+                var t = Slow(s) ? $"{Theme.Dur(s.LiveMs / 1000)} …" : s.LiveMs > s.ExpectedMs ? "gleich" : $"~{Theme.Dur(rem)}";
                 var ts = TextRenderer.MeasureText(t, sf);
                 Txt.Draw(g, t, sf, new Point((int)(r.Right - 18 - ts.Width), (int)y + 8), Theme.Cyan);
                 Theme.Bar(g, new RectangleF(r.Right - 30 - ts.Width - 70, y + 13, 64, 5), frac, Theme.Cyan, Theme.Magenta, false);

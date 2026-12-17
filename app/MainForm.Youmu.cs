@@ -40,12 +40,50 @@ public partial class MainForm
         }
     }
 
-    /// Fortschritt während Scan/Fix (vom Status-Timer).
+    // ---------------------------------------------------------------- Plaudern während Scan/Fix
+    // Oben rechts (Scan-Kopf) steht der Status des aktuellen Schritts. Die Blase in der Seitenleiste zeigt bewusst
+    // etwas anderes: abwechselnd Restzeit, Stimmung, Tipps – alle ~8 s ein neuer Satz, nie der Statussatz.
+    DateTime chatAt = DateTime.MinValue, chatRun;
+    int chatN;
+
+    /// Vom Status-Timer (alle 300 ms).
     void YoumuLive()
     {
         if (!busy || scanView.Steps.Count == 0) return;
-        youmu.Say(scanView.Status(), Mascot.Mood.Busy);
+        if (scanView.Start != chatRun) { chatRun = scanView.Start; chatAt = DateTime.Now; return; } // Startsatz erst stehen lassen
+        if ((DateTime.Now - chatAt).TotalSeconds < 8) return;
+        chatAt = DateTime.Now;
+        var (text, mood) = YoumuChatter(chatN++);
+        youmu.Say(text, mood);
     }
 
-    string YoumuContext() => busy ? scanView.Status() : YoumuBiosHint();
+    (string Text, Mascot.Mood Mood) YoumuChatter(int n)
+    {
+        var (pct, remain) = scanView.Estimate();
+        var steps = scanView.Steps;
+        int done = steps.Count(s => s.State >= 2), left = steps.Count - done, err = steps.Count(s => s.State == 3);
+        bool scan = scanView.Mode == "scan";
+        var cur = scanView.Current;
+        switch (n % 4)
+        {
+            case 0:
+                if (remain < 5) return ("Gleich hab ich's!", Mascot.Mood.Happy);
+                string[] flavor = { "Zeit für einen Tee.", "ich beeil mich.", "lehn dich ruhig zurück.", "ich bleib dran." };
+                return ($"Noch etwa {Theme.Dur(remain)} – {flavor[n / 4 % flavor.Length]}", Mascot.Mood.Busy);
+            case 1:
+                if (pct < 0.25) return (scan ? "Ich fange gründlich an – lieber genau als schnell." : "Ich räume Schritt für Schritt auf.", Mascot.Mood.Busy);
+                if (pct < 0.5) return ($"Läuft gut: {done} von {steps.Count} sind durch.", Mascot.Mood.Normal);
+                if (pct < 0.75) return ("Schon über die Hälfte geschafft!", Mascot.Mood.Happy);
+                return (left <= 1 ? "Nur noch ein Schritt!" : $"Fast fertig – nur noch {left} Schritte.", Mascot.Mood.Happy);
+            case 2:
+                var tips = Mascot.Tips;
+                return ("Tipp: " + tips[n / 4 % tips.Length], Mascot.Mood.Normal);
+            default:
+                if (cur != null && ScanView.Slow(cur)) return ("Das hier dauert etwas – jeder Schritt hat ein Zeitlimit, hängen bleibe ich nicht.", Mascot.Mood.Worried);
+                if (err > 0) return (err == 1 ? "Ein Schritt hat nicht geklappt – ich mache trotzdem weiter." : $"{err} Schritte hatten Probleme – der Rest läuft weiter.", Mascot.Mood.Worried);
+                return (scan ? "Du kannst nebenbei weiterarbeiten, ich störe nicht." : "Alles, was ich ändere, lässt sich unter »Rückgängig« zurückholen.", Mascot.Mood.Busy);
+        }
+    }
+
+    string YoumuContext() => busy ? YoumuChatter(chatN++).Text : YoumuBiosHint();
 }

@@ -1,13 +1,23 @@
 ﻿# Tiefenprüfung: BIOS-Einstellungen, Speicher-Bestückung, Grafik-Anbindung, Kühlung, Energie, Bootzeit.
 
+# Allgemeine BIOS-Anleitungen. Menünamen unterscheiden sich je Hersteller, daher die üblichen Bezeichnungen;
+# BIOS-Taste und Update-Werkzeug kommen aus der Hersteller-Tabelle (settings.ps1, Get-PcVendor).
 function Get-BiosHow([string]$What) {
-    $mb = "$($Sync.System.board)"
-    $vendor = (Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue).Manufacturer
-    $isGb = "$vendor" -match 'Gigabyte'
+    $v = Get-PcVendor
+    $enter = "1. PC neu starten und dabei mehrmals $($v.Key) drücken (oder »Ins BIOS neu starten« nutzen)."
+    $save = 'Speichern und beenden (meist F10).'
+    $amd = "$((Get-CpuCached).Manufacturer)" -match 'AMD'
     switch ($What) {
-        'rebar' { if ($isGb) { "1. PC neu starten, dabei ENTF drücken (BIOS).`n2. Oben »Settings« → »IO Ports«.`n3. »Above 4G Decoding« auf Enabled, »Re-Size BAR Support« auf Auto/Enabled.`n4. Unter »Boot«: »CSM Support« auf Disabled (falls noch an).`n5. F10 → Speichern." } else { "Im BIOS »Above 4G Decoding« und »Resizable BAR / Re-Size BAR« einschalten, »CSM« ausschalten, speichern." } }
-        'xmp' { if ($isGb) { "Im BIOS (ENTF beim Start) unter »Tweaker« → »Extreme Memory Profile (X.M.P.)« auf »Profile1«. F10 → Speichern." } else { "Im BIOS das XMP/EXPO-Profil des Arbeitsspeichers aktivieren und speichern." } }
-        'svm' { if ($isGb) { "Im BIOS unter »Tweaker« → »Advanced CPU Settings« → »SVM Mode« auf Enabled. F10 → Speichern." } else { "Im BIOS die CPU-Virtualisierung (SVM / Intel VT-x) einschalten." } }
+        'rebar' { "$enter`n2. »Above 4G Decoding« und »Resizable BAR« (auch »Re-Size BAR« oder »Smart Access Memory«) suchen – meist unter »Advanced« → »PCI Subsystem« bzw. »PCIe-Einstellungen« – und beide einschalten.`n3. »CSM« (Compatibility Support Module) ausschalten, falls noch an.`n4. $save" }
+        'xmp' { "$enter`n2. Das Speicherprofil »XMP« (bei AMD-Boards auch »EXPO« oder »DOCP«) suchen – meist auf der Startseite des BIOS oder im Übertaktungs-Menü – und »Profil 1« wählen.`n3. $save" }
+        'svm' { "$enter`n2. Die CPU-Virtualisierung einschalten: $(if ($amd) { '»SVM Mode«' } else { '»Intel Virtualization Technology« (VT-x)' }) – meist unter »Advanced« → »CPU Configuration«.`n3. $save" }
+        'tpm' { "$enter`n2. $(if ($amd) { '»fTPM« bzw. »AMD fTPM«' } else { '»PTT« bzw. »Intel Platform Trust Technology«' }) einschalten – meist unter »Advanced« oder »Security«.`n3. $save" }
+        'secureboot' { "$enter`n2. Unter »Boot« bzw. »Security« zuerst »CSM« ausschalten, dann »Secure Boot« einschalten.`n3. $save" }
+        'pcie' { "$enter`n2. Die PCIe-Geschwindigkeit des Grafikkarten-Steckplatzes (meist unter »Advanced« → »PCIe-Einstellungen«) auf »Auto« stellen.`n3. $save" }
+        'update' {
+            $model = if ($v.Product) { " das Modell »$($v.Product)« suchen (steht so in Windows)," } else { ' dein Modell suchen,' }
+            "1. Auf der Supportseite von $($v.Name)$model dort »BIOS« öffnen und die neueste Version laden.`n2. Installieren mit $($v.Flash) – bei Mainboards meist: Datei auf einen FAT32-USB-Stick kopieren und im BIOS das Update-Werkzeug starten.`n3. Danach XMP/EXPO, Resizable BAR und Virtualisierung wieder einschalten – ein Update setzt das BIOS zurück.`nWährend des Updates den PC auf keinen Fall ausschalten."
+        }
     }
 }
 
@@ -71,7 +81,6 @@ function Test-DeepHardware {
     function Add-Row([string]$k, [string]$v, [string]$r, [string]$tip = '') { [void]$rows.Add(($k, $v, $r, ($tip -replace "`n", ' ¶ ')) -join '|') }
     $bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue
     $board = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue
-    $isGb = "$($board.Manufacturer)" -match 'Gigabyte'
     $bdate = $bios.ReleaseDate; $bage = if ($bdate) { [int]((Get-Date) - $bdate).TotalDays } else { 0 }
     $bv = "$($bios.SMBIOSBIOSVersion)" + $(if ($bdate) { ' vom {0:MM/yyyy}' -f $bdate })
     if ($bage -gt 1095) { Add-Row 'BIOS-Version' $bv 'schlecht' 'Über 3 Jahre alt. Update dringend empfohlen – siehe Aufgabe »BIOS aktualisieren«.' }
@@ -84,25 +93,25 @@ function Test-DeepHardware {
 
     $sb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State' -EA SilentlyContinue).UEFISecureBootEnabled
     if ($sb -eq 1) { Add-Row 'Secure Boot' 'an' 'optimal' 'Schützt vor Schadsoftware beim Start. Nichts zu tun.' }
-    elseif ($sb -eq 0) { Add-Row 'Secure Boot' 'aus' 'gut' ('Läuft auch so. Nur einschalten, wenn ein Spiel es verlangt (Valorant, Battlefield 6, neue CoD): ' + $(if ($isGb) { 'BIOS → »Boot« → »Secure Boot« → »Secure Boot Enable« auf Enabled, F10.' } else { 'im BIOS unter Boot/Security »Secure Boot« einschalten.' })) }
+    elseif ($sb -eq 0) { Add-Row 'Secure Boot' 'aus' 'gut' ('Läuft auch so. Nur einschalten, wenn ein Spiel es verlangt (manche Online-Shooter mit Anti-Cheat): ' + (Get-BiosHow 'secureboot')) }
 
     $tpm = @(Get-PnpDevice -Class SecurityDevices -PresentOnly -EA SilentlyContinue | Where-Object FriendlyName -match 'TPM|Trusted Platform')
     if ($tpm.Count) { Add-Row 'TPM (fTPM)' 'an' 'optimal' 'Für Windows 11 nötig. Nichts zu tun.' }
-    else { Add-Row 'TPM (fTPM)' 'aus' 'schlecht' $(if ($isGb) { 'BIOS → »Settings« → »Miscellaneous« → »AMD CPU fTPM« auf Enabled, F10.' } else { 'Im BIOS fTPM / PTT einschalten.' }) }
+    else { Add-Row 'TPM (fTPM)' 'aus' 'schlecht' ('Für Windows 11 nötig. ' + (Get-BiosHow 'tpm')) }
 
     if ($cpu.VirtualizationFirmwareEnabled -or $hv) { Add-Row 'CPU-Virtualisierung' 'an (SVM)' 'optimal' 'Nötig für Emulatoren, WSL und Sandbox. Kostet keine Leistung. Nichts zu tun.' }
     else { Add-Row 'CPU-Virtualisierung' 'aus' 'gut' ('Nur nötig für Emulatoren/WSL. ' + (Get-BiosHow 'svm')) }
 
     $chCount = @($mods | ForEach-Object { if ("$($_.BankLabel) $($_.DeviceLocator)" -match 'CHANNEL\s*([A-D])') { $matches[1] } } | Select-Object -Unique).Count
     if ($mods.Count -eq 1) { Add-Row 'RAM-Kanäle' 'Single-Channel' 'schlecht' 'Nur ein Riegel = halbe Bandbreite. Einen zweiten, baugleichen Riegel kaufen – bringt in Spielen 10–20 % FPS.' }
-    elseif ($mods.Count -ge 2 -and $chCount -eq 1) { Add-Row 'RAM-Kanäle' 'Single-Channel' 'schlecht' 'Riegel stecken im falschen Slot. PC aus, Riegel in Slot 2 und 4 (von der CPU aus gezählt, »A2/B2«) umstecken.' }
+    elseif ($mods.Count -ge 2 -and $chCount -eq 1) { Add-Row 'RAM-Kanäle' 'Single-Channel' 'schlecht' 'Riegel stecken im falschen Steckplatz. PC aus, Riegel laut Mainboard-Handbuch umstecken (meist Steckplatz 2 und 4 von der CPU aus, beschriftet »A2/B2«).' }
     elseif ($mods.Count -ge 2) { Add-Row 'RAM-Kanäle' 'Dual-Channel' 'optimal' 'Volle Bandbreite. Nichts zu tun.' }
     $m0 = $mods | Select-Object -First 1
     if ($m0 -and $m0.Speed) {
         $cfg = [int]$m0.ConfiguredClockSpeed; $max = [int]$m0.Speed
-        $ryzen = "$($cpu.Name)" -match 'Ryzen'
-        if ($cfg -lt $max - 100) { Add-Row 'RAM-Takt (XMP)' "$cfg von $max MT/s" 'optimierbar' ('Läuft unter Nenntakt – XMP ist aus. ' + (Get-BiosHow 'xmp') + ' Bringt spürbar mehr FPS.') }
-        elseif ($ryzen -and $cfg -ge 3200 -and $cfg -le 3800) { Add-Row 'RAM-Takt (XMP)' "$cfg MT/s" 'optimal' 'XMP an, Sweet-Spot für Ryzen. Nur falls Spiele Dateien reparieren oder abstürzen: XMP testweise aus.' }
+        $ddr4Amd = "$($cpu.Manufacturer)" -match 'AMD' -and $max -le 4000
+        if ($cfg -lt $max - 100) { Add-Row 'RAM-Takt (XMP)' "$cfg von $max MT/s" 'optimierbar' ('Läuft unter Nenntakt – XMP ist aus. Bringt spürbar mehr FPS. ' + (Get-BiosHow 'xmp')) }
+        elseif ($ddr4Amd -and $cfg -ge 3200 -and $cfg -le 3800) { Add-Row 'RAM-Takt (XMP)' "$cfg MT/s" 'optimal' 'XMP an, idealer Takt für diesen Prozessor. Nur falls Spiele Dateien reparieren oder abstürzen: XMP testweise aus.' }
         else { Add-Row 'RAM-Takt (XMP)' "$cfg MT/s" 'gut' 'XMP an. Nichts zu tun.' }
     }
     if ($bar) {
@@ -115,9 +124,9 @@ function Test-DeepHardware {
             $gmax = [int]$matches[1]; $wcur = [int]$matches[2]; $wmax = [int]$matches[3]
             if ($wcur -lt $wmax) {
                 Add-Row 'Grafikkarten-Anbindung' "PCIe $gmax.0 x$wcur" 'schlecht' "Nur x$wcur statt x$wmax Lanes. PC aus, Karte in den obersten langen Steckplatz stecken und einrasten lassen."
-                Add-Finding hardware pcie-width "Grafikkarte läuft nur mit x$wcur statt x$wmax Lanes" 'medium' "PCIe $gmax.0 x$wcur" "Meist steckt die Karte im falschen Steckplatz, oder ein M.2-Laufwerk teilt sich die Lanes. Die Karte in den obersten langen Steckplatz (PCIEX16) stecken und fest einrasten lassen."
+                Add-Finding hardware pcie-width "Grafikkarte läuft nur mit x$wcur statt x$wmax Lanes" 'medium' "PCIe $gmax.0 x$wcur" "Meist steckt die Karte im falschen Steckplatz, oder ein M.2-Laufwerk teilt sich die Lanes. Die Karte in den obersten langen Steckplatz (laut Mainboard-Handbuch der mit voller x16-Anbindung) stecken und fest einrasten lassen."
             }
-            elseif ($gmax -lt 3) { Add-Row 'Grafikkarten-Anbindung' "PCIe $gmax.0 x$wcur" 'optimierbar' "Im BIOS ist PCIe auf Gen$gmax begrenzt. Unter »Settings« → »IO Ports« → »PCIe Slot Configuration« auf Auto stellen." }
+            elseif ($gmax -lt 3) { Add-Row 'Grafikkarten-Anbindung' "PCIe $gmax.0 x$wcur" 'optimierbar' ("Im BIOS ist PCIe auf Gen$gmax begrenzt. " + (Get-BiosHow 'pcie')) }
             else { Add-Row 'Grafikkarten-Anbindung' "PCIe $gmax.0 x$wcur" 'optimal' 'Volle Geschwindigkeit. Nichts zu tun.' }
         }
     }
@@ -132,8 +141,9 @@ function Test-DeepHardware {
 
     # --- BIOS-Alter
     if ($bage -gt 365) {
-        $how = if ("$($board.Manufacturer)" -match 'Gigabyte') { "1. gigabyte.com → Support → »$($board.Product)« (Revision steht auf dem Board) → BIOS → neueste Version laden.`n2. Datei entpacken, auf einen FAT32-USB-Stick kopieren.`n3. Im BIOS F8 (Q-Flash) → Update from Drive → Datei wählen.`n4. Danach XMP, Re-Size BAR, Above 4G und SVM wieder einschalten – ein Update setzt alles zurück.`nWährend des Updates den PC auf keinen Fall ausschalten." } else { 'Auf der Herstellerseite des Mainboards das neueste BIOS laden und laut Anleitung flashen. Danach XMP & Co. wieder einschalten.' }
-        Add-Finding hardware bios-old ("BIOS ist {0:N1} Jahre alt ({1})" -f ($bage / 365), $bios.SMBIOSBIOSVersion) 'low' '' ("Neuere BIOS-Versionen bringen bei Ryzen oft bessere RAM-Stabilität, Sicherheits-Fixes und behobene Fehler.`n" + $how)
+        $vd = Get-PcVendor
+        $agesa = if ("$($cpu.Manufacturer)" -match 'AMD') { ' (bei AMD-Prozessoren über eine neue AGESA-Version)' } else { '' }
+        Add-Finding hardware bios-old ("BIOS ist {0:N1} Jahre alt ({1})" -f ($bage / 365), $bios.SMBIOSBIOSVersion) 'low' ("Hersteller laut Windows: {0} {1}" -f $vd.Name, $vd.Product) ("Neuere BIOS-Versionen bringen oft bessere RAM-Stabilität$agesa, Sicherheits-Fixes und behobene Fehler.`n" + (Get-BiosHow 'update')) @(New-Fix "open:$($vd.Url)" ("Supportseite öffnen ({0})" -f $vd.Name))
     }
 
     # --- Speicherintegrität (HVCI): Sicherheit gegen Spieleleistung

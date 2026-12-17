@@ -97,7 +97,7 @@ class OverviewView : PaintedControl, Deco.IBackdrop
     {
         BtnFix.Font = Theme.Ui(11.5f, FontStyle.Bold);
         Controls.Add(BtnFix); Controls.Add(BtnTasks); Controls.Add(BtnScan);
-        Resize += (_, _) => { BtnFix.SetBounds(40, 386, 300, 58); BtnTasks.SetBounds(40, 450, 118, 46); BtnScan.SetBounds(164, 450, 176, 46); };
+        Resize += (_, _) => { BtnFix.SetBounds(40, 386, 300, 58); BtnTasks.SetBounds(40, 450, 110, 46); BtnScan.SetBounds(156, 450, 184, 46); };
     }
 
     protected override void OnMouseMove(MouseEventArgs e)

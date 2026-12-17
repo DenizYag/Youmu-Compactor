@@ -40,6 +40,36 @@ public partial class MainForm
         catch (InvalidOperationException) { }
     }
 
+    // ---------------------------------------------------------------- Watchdog
+    // Die Engine bricht hängende Schritte selbst ab (Zeitlimit je Schritt). Fällt sie trotzdem aus
+    // (z. B. hängt PowerShell komplett), beendet die App sie hier: Schritt läuft deutlich über sein Limit
+    // oder es kommt sehr lange gar keine Zeile mehr.
+    System.Windows.Forms.Timer? watchdog;
+    DateTime stepSince = DateTime.Now, lastLine = DateTime.Now;
+    int stepLimit = 600;
+
+    void StartWatchdog(Process proc)
+    {
+        stepSince = lastLine = DateTime.Now; stepLimit = 600;
+        watchdog ??= new System.Windows.Forms.Timer { Interval = 5000 };
+        watchdog.Tick -= WatchdogTick; watchdog.Tick += WatchdogTick;
+        watchdog.Start();
+    }
+
+    void WatchdogTick(object? sender, EventArgs e)
+    {
+        if (engine is not { HasExited: false } || !busy) { watchdog?.Stop(); return; }
+        var now = DateTime.Now;
+        bool stepOver = stepLimit > 0 && (now - stepSince).TotalSeconds > stepLimit + 120;
+        bool silent = stepLimit > 0 && (now - lastLine).TotalMinutes > 15;
+        if (!stepOver && !silent) return;
+        watchdog?.Stop();
+        txtLog.AppendText($"Watchdog: {ModeName(engineMode)} reagiert seit {(int)(now - stepSince).TotalSeconds} s nicht – wird beendet.\r\n");
+        cancelled = true;
+        try { engine.Kill(true); } catch { }
+        toast.Show($"{ModeName(engineMode)} hing und wurde beendet. Bitte erneut starten.", Theme.Red);
+    }
+
     void RunEngine(string mode, Action<bool> done)
     {
         engineMode = mode; cancelled = false; gotDone = false;
@@ -66,6 +96,7 @@ public partial class MainForm
         {
             proc.Start();
             proc.BeginOutputReadLine(); proc.BeginErrorReadLine();
+            StartWatchdog(proc);
         }
         catch (Exception ex)
         {
@@ -89,11 +120,15 @@ public partial class MainForm
     void HandleLine(string line)
     {
         var p = line.Split('|');
+        lastLine = DateTime.Now;
         switch (p[0])
         {
             case "@T": if (engineMode == "scan" && p.Length > 1) scanView.Begin(p[1].Split(';')); break;
-            case "@S": if (p.Length > 1 && int.TryParse(p[1], out var s) && s >= 0) scanView.StepStart(s); break;
-            case "@E": if (p.Length >= 4 && int.TryParse(p[1], out var i) && double.TryParse(p[2], out var ms)) scanView.StepEnd(i, ms, p[3] == "ok"); break;
+            case "@S":
+                stepSince = DateTime.Now; stepLimit = p.Length > 2 && int.TryParse(p[2], out var lim) ? lim : 600;
+                if (p.Length > 1 && int.TryParse(p[1], out var s) && s >= 0) scanView.StepStart(s);
+                break;
+            case "@E": if (p.Length >= 4 && int.TryParse(p[1], out var i) && double.TryParse(p[2], out var ms)) { scanView.StepEnd(i, ms, p[3] == "ok"); stepSince = DateTime.Now; } break;
             case "@D": engineDone?.Invoke(); break;
             case "@L": txtLog.AppendText((line.Length > 3 ? line[3..] : "") + "\r\n"); break;
             default: if (line.Trim().Length > 0) txtLog.AppendText("  " + line + "\r\n"); break;

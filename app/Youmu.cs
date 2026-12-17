@@ -4,60 +4,189 @@ using System.Reflection;
 
 namespace YoumuCompactor;
 
-/// Zugriff auf das Bild des Nutzers (assets/youmu.png bzw. %LOCALAPPDATA%\YoumuCompactor\mascot.png).
-/// Die Figur wird nur skaliert, gespiegelt, beschnitten oder eingefärbt – nie nachgezeichnet.
-/// Ohne Bild liefern alle Methoden nichts bzw. zeichnen nichts, die App funktioniert weiter.
+/// Zugriff auf die Bilder des Nutzers: assets/youmu.png (bzw. %LOCALAPPDATA%\YoumuCompactor\mascot.png),
+/// assets/youmu2.png (zweite Pose) und optional eigene Figuren aus %LOCALAPPDATA%\YoumuCompactor\figuren\*.png.
+/// Die Figuren werden nur skaliert, gespiegelt, beschnitten oder eingefärbt – nie nachgezeichnet.
+/// Ohne Bilder liefern alle Methoden nichts bzw. zeichnen nichts, die App funktioniert weiter.
 static class YoumuArt
 {
-    public static readonly Image Img = Load();
+    /// Eine Pose = ein Bild des Nutzers samt Ausschnitten (Körper ohne leeren Rand, Kopf, Gesicht) in Pixeln.
+    public sealed class Pose { public Image Img; public Rectangle Body; public RectangleF Head, Face; public string Name; }
+
+    public static readonly List<Pose> Poses = LoadPoses();
+    public static readonly Image Img = Poses.Count > 0 ? Poses[0].Img : null;
     public static bool Has => Img != null;
+    public static int Count => Poses.Count;
+    /// Index der zweiten Pose (youmu2.png bzw. nächstes Bild), sonst 0.
+    public static int Alt => Poses.Count > 1 ? 1 : 0;
 
-    // Kopf-Ausschnitt (relativ zur Bildgröße) für Avatar und Programm-Icon; »Tight« = nur Gesicht für kleine Größen
-    static readonly RectangleF HeadRel = new(0.055f, 0.065f, 0.735f, 0.61f);
-    static readonly RectangleF FaceRel = new(0.19f, 0.2f, 0.49f, 0.407f);
+    // Kopf-Ausschnitt (relativ zur Bildgröße) für Avatar und Programm-Icon; »Face« = nur Gesicht für kleine Größen
+    // Eigenschaften statt Felder: Poses (oben) wird zuerst initialisiert, Felder darunter wären dann noch leer.
+    static RectangleF HeadRel => new(0.055f, 0.065f, 0.735f, 0.61f);
+    static RectangleF FaceRel => new(0.19f, 0.2f, 0.49f, 0.407f);
+    // dieselben Ausschnitte für das zweite Chibi-Bild (youmu2.png, quadratisch)
+    static RectangleF Head2Rel => new(0.2f, 0.0f, 0.6f, 0.6f);
+    static RectangleF Face2Rel => new(0.27f, 0.17f, 0.46f, 0.46f);
 
-    static Image Load()
+    static List<Pose> LoadPoses()
     {
+        var list = new List<Pose>();
         try
         {
             var own = Path.Combine(AppPaths.WorkDir, "mascot.png");
-            if (File.Exists(own)) return Image.FromStream(new MemoryStream(File.ReadAllBytes(own)));
-            using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("assets\\youmu.png");
-            if (s == null) return null;
-            using var m = new MemoryStream(); s.CopyTo(m);
-            return Image.FromStream(new MemoryStream(m.ToArray()));
+            var main = File.Exists(own) ? FromBytes(File.ReadAllBytes(own)) : Resource("assets\\youmu.png");
+            if (main != null) list.Add(new Pose { Img = main, Name = "youmu", Body = new Rectangle(0, 0, main.Width, main.Height), Head = Rel(main, HeadRel), Face = Rel(main, FaceRel) });
         }
-        catch { return null; }
+        catch { }
+        try
+        {
+            var two = Resource("assets\\youmu2.png");
+            if (two != null) { two = Clean(two); list.Add(new Pose { Img = two, Name = "youmu2", Body = Bounds(two), Head = Rel(two, Head2Rel), Face = Rel(two, Face2Rel) }); }
+        }
+        catch { }
+        try
+        {
+            var dir = Path.Combine(AppPaths.WorkDir, "figuren");
+            if (Directory.Exists(dir))
+                foreach (var f in Directory.GetFiles(dir, "*.png").OrderBy(f => f).Take(8))
+                {
+                    try
+                    {
+                        if (new FileInfo(f).Length > 12_000_000) continue;
+                        var img = FromBytes(File.ReadAllBytes(f));
+                        if (img == null || img.Width < 16 || img.Height < 16) continue;
+                        img = Clean(img);
+                        var b = Bounds(img);
+                        // Kopf/Gesicht grob schätzen: oberer, mittiger Teil des sichtbaren Bereichs
+                        float hs = b.Width * 0.62f, fs = b.Width * 0.42f;
+                        list.Add(new Pose
+                        {
+                            Img = img, Name = Path.GetFileNameWithoutExtension(f), Body = b,
+                            Head = new RectangleF(b.X + (b.Width - hs) / 2, b.Y, hs, Math.Min(hs, b.Height)),
+                            Face = new RectangleF(b.X + (b.Width - fs) / 2, b.Y + b.Height * 0.12f, fs, Math.Min(fs, b.Height * 0.88f))
+                        });
+                    }
+                    catch { }
+                }
+        }
+        catch { }
+        return list;
     }
 
-    static RectangleF Px(RectangleF rel) => Img == null ? RectangleF.Empty : new(rel.X * Img.Width, rel.Y * Img.Height, rel.Width * Img.Width, rel.Height * Img.Height);
-    public static RectangleF HeadSrc => Px(HeadRel);
-    public static RectangleF FaceSrc => Px(FaceRel);
+    static Image Resource(string name)
+    {
+        using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream(name);
+        if (s == null) return null;
+        using var m = new MemoryStream(); s.CopyTo(m);
+        return FromBytes(m.ToArray());
+    }
+
+    static Image FromBytes(byte[] b)
+    {
+        using var src = Image.FromStream(new MemoryStream(b));
+        // sehr große Bilder verkleinern (Speicher/Tempo), immer als 32-bit-Bitmap mit Alpha
+        float k = Math.Min(1f, 700f / Math.Max(src.Width, src.Height));
+        int w = Math.Max(1, (int)(src.Width * k)), h = Math.Max(1, (int)(src.Height * k));
+        var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.DrawImage(src, new Rectangle(0, 0, w, h));
+        return bmp;
+    }
+
+    static RectangleF Rel(Image i, RectangleF r) => new(r.X * i.Width, r.Y * i.Height, r.Width * i.Width, r.Height * i.Height);
+
+    /// Weißen (nicht transparenten) Hintergrund von den Ecken aus per Flood-Fill durchsichtig machen –
+    /// nur wenn die Ecken deckend und fast weiß sind. Kanten werden weich ausgeblendet.
+    static Image Clean(Image img)
+    {
+        if (img is not Bitmap b) return img;
+        var r = new Rectangle(0, 0, b.Width, b.Height);
+        var d = b.LockBits(r, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+        try
+        {
+            int w = b.Width, h = b.Height, stride = d.Stride;
+            var px = new byte[stride * h];
+            System.Runtime.InteropServices.Marshal.Copy(d.Scan0, px, 0, px.Length);
+            bool White(int x, int y, int lim) { int o = y * stride + x * 4; return px[o + 3] > 200 && px[o] >= lim && px[o + 1] >= lim && px[o + 2] >= lim; }
+            var corners = new[] { (0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1) };
+            if (corners.Count(c => White(c.Item1, c.Item2, 236)) < 2) return img;
+            var seen = new bool[w * h];
+            var q = new Queue<(int, int)>();
+            foreach (var (cx, cy) in corners) if (White(cx, cy, 236)) { q.Enqueue((cx, cy)); seen[cy * w + cx] = true; }
+            while (q.Count > 0)
+            {
+                var (x, y) = q.Dequeue();
+                int o = y * stride + x * 4;
+                // fast weiß: ganz weg, hellgrau am Rand: teilweise (weiche Kante)
+                int min = Math.Min(px[o], Math.Min(px[o + 1], px[o + 2]));
+                px[o + 3] = (byte)(min >= 246 ? 0 : px[o + 3] * Math.Clamp(246 - min, 0, 20) / 20);
+                foreach (var (nx, ny) in new[] { (x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1) })
+                {
+                    if (nx < 0 || ny < 0 || nx >= w || ny >= h || seen[ny * w + nx]) continue;
+                    seen[ny * w + nx] = true;
+                    if (White(nx, ny, 226)) q.Enqueue((nx, ny));
+                }
+            }
+            System.Runtime.InteropServices.Marshal.Copy(px, 0, d.Scan0, px.Length);
+        }
+        finally { b.UnlockBits(d); }
+        return b;
+    }
+
+    /// Sichtbarer Bereich (Alpha > 16) – leere Ränder werden weggeschnitten.
+    static Rectangle Bounds(Image img)
+    {
+        if (img is not Bitmap b) return new Rectangle(0, 0, img.Width, img.Height);
+        var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            var px = new byte[d.Stride * b.Height];
+            System.Runtime.InteropServices.Marshal.Copy(d.Scan0, px, 0, px.Length);
+            int x0 = b.Width, y0 = b.Height, x1 = -1, y1 = -1;
+            for (int y = 0; y < b.Height; y++)
+                for (int x = 0; x < b.Width; x++)
+                    if (px[y * d.Stride + x * 4 + 3] > 16) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+            return x1 < 0 ? new Rectangle(0, 0, b.Width, b.Height) : Rectangle.FromLTRB(x0, y0, x1 + 1, y1 + 1);
+        }
+        finally { b.UnlockBits(d); }
+    }
+
+    static Pose P(int i) => Poses.Count == 0 ? null : Poses[Math.Clamp(i, 0, Poses.Count - 1)];
+    public static RectangleF HeadSrc => P(0)?.Head ?? RectangleF.Empty;
+    public static RectangleF FaceSrc => P(0)?.Face ?? RectangleF.Empty;
+
+    /// Pose passend zur Stimmung: fröhlich = zweites Bild, sonst das erste (eigene Figuren nur im Wechsel).
+    public static int PoseFor(Mascot.Mood m) => m == Mascot.Mood.Happy ? Alt : 0;
 
     /// Bildausschnitt in ein Zielrechteck zeichnen (hohe Qualität).
-    public static void DrawPart(Graphics g, RectangleF dst, RectangleF src, bool flip = false)
+    public static void DrawPart(Graphics g, RectangleF dst, RectangleF src, bool flip = false, int pose = 0, Color tint = default)
     {
-        if (Img == null) return;
+        var p = P(pose); if (p == null) return;
         var st = g.Save();
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         if (flip) { g.TranslateTransform(dst.X * 2 + dst.Width, 0); g.ScaleTransform(-1, 1); }
-        g.DrawImage(Img, dst, src, GraphicsUnit.Pixel);
+        if (tint.A > 0) { using var ia = Blend(tint, tint.A / 255f, 1f); g.DrawImage(p.Img, Rectangle.Round(dst), src.X, src.Y, src.Width, src.Height, GraphicsUnit.Pixel, ia); }
+        else g.DrawImage(p.Img, dst, src, GraphicsUnit.Pixel);
         g.Restore(st);
     }
 
     // ---------------------------------------------------------------- vorberechnete Figuren (mit Geister-Schimmer)
-    static readonly Dictionary<(int H, bool Flip, int Glow, bool Ghost), Bitmap> cache = new();
+    static readonly Dictionary<(int H, bool Flip, int Glow, bool Ghost, int Pose, int Tint), Bitmap> cache = new();
     public const int Pad = 14;
 
-    /// Figur in Höhe h als fertiges Bitmap (inkl. Pad Rand für den Schimmer). ghost = nur eingefärbte Silhouette.
-    public static Bitmap Figure(int h, bool flip, Color glow, bool ghost = false)
+    /// Figur in Höhe h als fertiges Bitmap (inkl. Pad Rand für den Schimmer). ghost = nur eingefärbte Silhouette,
+    /// pose = welches Bild, tint = leichte Tönung (Alpha = Stärke).
+    public static Bitmap Figure(int h, bool flip, Color glow, bool ghost = false, int pose = 0, Color tint = default)
     {
-        if (Img == null || h < 8) return null;
-        var key = (h, flip, glow.ToArgb(), ghost);
+        var p = P(pose);
+        if (p == null || h < 8) return null;
+        var key = (h, flip, glow.ToArgb(), ghost, Poses.IndexOf(p), tint.ToArgb());
         if (cache.TryGetValue(key, out var bmp)) return bmp;
-        if (cache.Count > 24) { foreach (var b in cache.Values) b.Dispose(); cache.Clear(); }
-        int w = Math.Max(1, h * Img.Width / Img.Height);
+        if (cache.Count > 40) { foreach (var b in cache.Values) b.Dispose(); cache.Clear(); }
+        var src = p.Body;
+        int w = Math.Max(1, h * src.Width / src.Height);
         bmp = new Bitmap(w + Pad * 2, h + Pad * 2, PixelFormat.Format32bppPArgb);
         using (var g = Graphics.FromImage(bmp))
         {
@@ -71,10 +200,11 @@ static class YoumuArt
                 {
                     using var ia = Tint(glow, glow.A / 255f * 0.16f);
                     var r = Rectangle.Inflate(dst, i * 3, i * 3);
-                    g.DrawImage(Img, r, 0, 0, Img.Width, Img.Height, GraphicsUnit.Pixel, ia);
+                    g.DrawImage(p.Img, r, src.X, src.Y, src.Width, src.Height, GraphicsUnit.Pixel, ia);
                 }
-            if (ghost) { using var ia = Tint(glow, glow.A / 255f); g.DrawImage(Img, dst, 0, 0, Img.Width, Img.Height, GraphicsUnit.Pixel, ia); }
-            else g.DrawImage(Img, dst);
+            if (ghost) { using var ia = Tint(glow, glow.A / 255f); g.DrawImage(p.Img, dst, src.X, src.Y, src.Width, src.Height, GraphicsUnit.Pixel, ia); }
+            else if (tint.A > 0) { using var ia = Blend(tint, tint.A / 255f, 1f); g.DrawImage(p.Img, dst, src.X, src.Y, src.Width, src.Height, GraphicsUnit.Pixel, ia); }
+            else g.DrawImage(p.Img, dst, src, GraphicsUnit.Pixel);
         }
         cache[key] = bmp;
         return bmp;
@@ -82,16 +212,18 @@ static class YoumuArt
 
     /// Schatten im Hintergrund: eingefärbte Silhouette aus dem Bild (mit weichem Schimmer und leichtem
     /// Kirschblüten-Versatz wie Lichtbrechung). cx = Mitte, bottom = Unterkante; darf über den Rand ragen.
-    public static void Shadow(Graphics g, float cx, float bottom, float h, bool flip, Color c, int alpha)
+    public static void Shadow(Graphics g, float cx, float bottom, float h, bool flip, Color c, int alpha, int pose = 0)
     {
-        if (Img == null || h < 8 || alpha <= 0) return;
-        float w = h * Img.Width / Img.Height;
+        var p = P(pose);
+        if (p == null || h < 8 || alpha <= 0) return;
+        var src = p.Body; var img = p.Img;
+        float w = h * src.Width / src.Height;
         var dst = new RectangleF(cx - w / 2, bottom - h, w, h);
         var st = g.Save();
         g.InterpolationMode = InterpolationMode.HighQualityBilinear;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         if (flip) { g.TranslateTransform(dst.X * 2 + dst.Width, 0); g.ScaleTransform(-1, 1); }
-        void Draw(RectangleF r, Color col, float a) { using var ia = Tint(col, a); g.DrawImage(Img, Rectangle.Round(r), 0, 0, Img.Width, Img.Height, GraphicsUnit.Pixel, ia); }
+        void Draw(RectangleF r, Color col, float a) { using var ia = Tint(col, a); g.DrawImage(img, Rectangle.Round(r), src.X, src.Y, src.Width, src.Height, GraphicsUnit.Pixel, ia); }
         float k = alpha / 255f, grow = h / 110f;
         for (int i = 3; i >= 1; i--) Draw(RectangleF.Inflate(dst, i * grow, i * grow), c, k * 0.22f);
         Draw(new RectangleF(dst.X + h / 160f + 1, dst.Y, dst.Width, dst.Height), Theme.Magenta, k * 0.35f);
@@ -110,8 +242,21 @@ static class YoumuArt
         var ia = new ImageAttributes(); ia.SetColorMatrix(m); return ia;
     }
 
+    /// Farbmatrix: Bild bleibt erkennbar, wird um k in Richtung c getönt; Deckkraft · alpha.
+    static ImageAttributes Blend(Color c, float k, float alpha)
+    {
+        k = Math.Clamp(k, 0, 1) * 0.6f; // nie ganz einfärben
+        var m = new ColorMatrix(new[]
+        {
+            new float[] { 1 - k, 0, 0, 0, 0 }, new float[] { 0, 1 - k, 0, 0, 0 }, new float[] { 0, 0, 1 - k, 0, 0 },
+            new float[] { 0, 0, 0, alpha, 0 }, new float[] { c.R / 255f * k, c.G / 255f * k, c.B / 255f * k, 0, 1 }
+        });
+        var ia = new ImageAttributes(); ia.SetColorMatrix(m); return ia;
+    }
+
     /// Runder Avatar (Kopf-Ausschnitt) in einem Kristallring. Ohne Bild: Kristall-Emblem.
-    public static void Avatar(Graphics g, RectangleF r, Color ring)
+    /// pose = welches Bild, face = enger Gesichts-Ausschnitt statt ganzem Kopf, tint = leichte Tönung.
+    public static void Avatar(Graphics g, RectangleF r, Color ring, int pose = 0, bool face = false, Color tint = default)
     {
         using (var gp = new GraphicsPath())
         {
@@ -121,13 +266,16 @@ static class YoumuArt
             g.FillPath(pb, gp);
         }
         using (var bg = new LinearGradientBrush(r, Theme.Surface2, Theme.Bg, 90f)) g.FillEllipse(bg, r);
-        if (Img != null)
+        var p = P(pose);
+        if (p != null)
         {
             var st = g.Save();
             using var clip = new GraphicsPath(); clip.AddEllipse(RectangleF.Inflate(r, -1.5f, -1.5f));
             g.SetClip(clip, CombineMode.Intersect);
-            var src = HeadSrc;
-            DrawPart(g, new RectangleF(r.X - r.Width * 0.04f, r.Y + r.Height * 0.02f, r.Width * 1.08f, r.Height * 1.08f), src);
+            var src = face ? p.Face : p.Head;
+            var dst = face ? RectangleF.Inflate(r, r.Width * 0.04f, r.Height * 0.04f)
+                           : new RectangleF(r.X - r.Width * 0.04f, r.Y + r.Height * 0.02f, r.Width * 1.08f, r.Height * 1.08f);
+            DrawPart(g, dst, src, false, Poses.IndexOf(p), tint);
             g.Restore(st);
         }
         else Deco.Crystal(g, new PointF(r.X + r.Width / 2, r.Y + r.Height * 0.82f), r.Height * 0.62f, r.Width * 0.3f, 0, ring, 200);
@@ -186,6 +334,9 @@ static class Deco
         g.DrawImage(b, new Rectangle(0, 0, c.Width, c.Height), new Rectangle(off.X, off.Y, c.Width, c.Height), GraphicsUnit.Pixel);
         g.CompositingMode = cm;
     }
+
+    /// Fertiger Hintergrund einer Seite (für den Vergleich in LeafStorm: wo ist nur Hintergrund, wo Inhalt?).
+    public static Bitmap BackdropImage(Control root) => root is IBackdrop b ? Get(root.ClientSize, b.Style) : null;
 
     /// Für Kind-Steuerelemente (Buttons): Seitenhintergrund dahinter, sonst Farbe des Elternelements.
     public static void PaintBehind(Control c, Graphics g)
@@ -604,7 +755,7 @@ class EmptyState : PaintedControl, Deco.IBackdrop
         var st = g.Save(); g.TranslateTransform(area.X, area.Y);
         int figH = Math.Min(300, (int)(Height * 0.55));
         int bubbleW = Math.Min(440, Width - 120);
-        var fig = YoumuArt.Figure(figH, true, Theme.Cyan);
+        var fig = YoumuArt.Figure(figH, true, Theme.Cyan, false, YoumuArt.PoseFor(mood), mood == Mascot.Mood.Worried ? Theme.A(Theme.Amber, 70) : default);
         int figW = fig != null ? fig.Width : 150;
         int total = figW + 30 + bubbleW;
         float x0 = Math.Max(10, (Width - total) / 2f), cy = Height / 2f;

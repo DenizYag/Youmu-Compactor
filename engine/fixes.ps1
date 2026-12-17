@@ -151,6 +151,8 @@ function Invoke-Fix([string]$FixId) {
         'wu-install' { return Install-WindowsUpdates $arg }
         'move-folder' { return Move-KnownFolder $arg }
         'move-game' { return Move-GameFolder $arg }
+        'move-item' { return Move-DataItem $arg }
+        'uninstall-game' { return Remove-Game $arg }   # Name beginnt mit »uninstall«: Zeitlimit 20 Min in Invoke-Fixes
         'hvci-off' { Set-RegTracked 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' 'Enabled' 0 'DWord' 'Speicherintegrität'; return 'Speicherintegrität aus – wirkt nach dem Neustart' }
         'cpu-max-100' { powercfg /setacvalueindex scheme_current sub_processor PROCTHROTTLEMAX 100; powercfg /setdcvalueindex scheme_current sub_processor PROCTHROTTLEMAX 100; powercfg /setactive scheme_current; return 'CPU darf wieder voll takten' }
         'svc-disable' { return Disable-BloatService $arg }
@@ -167,12 +169,12 @@ function Invoke-Fix([string]$FixId) {
             return 'Benutzerkontensteuerung auf Windows-Standard'
         }
         'remove-oldcopy' { return Remove-OldFolderCopy $arg }
-        'sfc' { Write-PcLog 'SFC läuft (ca. 10 Min) …'; $null = & sfc.exe /scannow 2>&1; $c = $LASTEXITCODE; return "SFC beendet (Code $c). Details: C:\Windows\Logs\CBS\CBS.log" }
+        'sfc' { Write-PcLog 'SFC läuft (ca. 10 Min) …'; $null = & sfc.exe /scannow 2>&1; $c = $LASTEXITCODE; return "SFC beendet (Code $c). Details: $env:windir\Logs\CBS\CBS.log" }
         'dism-restore' { return Invoke-Native 'dism.exe' @('/Online', '/Cleanup-Image', '/RestoreHealth', '/English') 'DISM-Reparatur' }
         'dism-cleanup' { return Invoke-Native 'dism.exe' @('/Online', '/Cleanup-Image', '/StartComponentCleanup', '/English') 'Komponentenspeicher-Bereinigung' }
         'chkdsk' { return Invoke-Native 'chkdsk.exe' @("$($arg):", '/scan') "Online-Prüfung $($arg):" }
         'chkdsk-fix' { Repair-Volume -DriveLetter $arg -OfflineScanAndFix -ErrorAction Stop | Out-Null; return "Reparatur von $($arg): beim nächsten Neustart geplant" }
-        'restore-enable' { Enable-ComputerRestore -Drive 'C:\'; Checkpoint-Computer -Description 'Youmu Compactor' -RestorePointType MODIFY_SETTINGS; return 'Computerschutz an, Wiederherstellungspunkt erstellt' }
+        'restore-enable' { Enable-ComputerRestore -Drive "$env:SystemDrive\"; Checkpoint-Computer -Description 'Youmu Compactor' -RestorePointType MODIFY_SETTINGS; return 'Computerschutz an, Wiederherstellungspunkt erstellt' }
         'restore-point' { Checkpoint-Computer -Description 'Youmu Compactor' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop; return 'Wiederherstellungspunkt erstellt' }
         'run' {
             switch ($arg) {
@@ -232,20 +234,28 @@ function Invoke-Fixes([string[]]$Ids) {
         try { Checkpoint-Computer -Description 'Youmu Compactor vor Änderungen' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop; Write-PcLog 'Wiederherstellungspunkt erstellt' }
         catch { Write-PcLog "Hinweis: kein Wiederherstellungspunkt ($($_.Exception.Message))" }
     }
+    # Jede Aktion im Arbeits-Runspace mit Zeitlimit (siehe New-StepWorker). Umzüge laufen ohne Limit,
+    # weil ein abgebrochener Umzug halb kopierte Ordner hinterlassen würde.
+    $worker = $null
     for ($i = 0; $i -lt $Ids.Count; $i++) {
         $id = $Ids[$i]
-        Send-EngineLine "@S|$i"; $sw = [Diagnostics.Stopwatch]::StartNew(); $st = 'ok'
-        try {
-            $msg = Invoke-Fix $id
-            $Sync.FixResults[$id] = @{ ok = $true; msg = "$msg" }
-            Write-PcLog "OK  $msg"
-        } catch {
-            $st = 'err'
-            $Sync.FixResults[$id] = @{ ok = $false; msg = $_.Exception.Message }
-            Write-PcLog "FEHLER  $id – $($_.Exception.Message)"
+        $limit = switch -Regex ($id) { '^move-' { 0 } '^(sfc|dism-|winget-all|wu-install)' { 3600 } '^(uninstall|winget|defender-quickscan|chkdsk)' { 1200 } default { 300 } }
+        Send-EngineLine "@S|$i|$limit"; $sw = [Diagnostics.Stopwatch]::StartNew(); $st = 'ok'
+        if (-not $worker) { try { $worker = New-StepWorker } catch { Write-PcLog "Arbeits-Runspace: $($_.Exception.Message)" } }
+        if ($worker) {
+            $Sync.FixMsg = $null
+            $r = Invoke-StepWorker $worker ([scriptblock]::Create("`$Sync.FixMsg = [string](Invoke-Fix '$($id -replace "'", "''")')")) $(if ($limit) { $limit } else { 86400 })
+            if ($r.TimedOut) { $st = 'err'; $worker = $null; $err = "Nach $limit s abgebrochen – Windows hat nicht geantwortet" }
+            elseif ($r.Error) { $st = 'err'; $err = ($r.Error -split "`n")[0] }
+            else { $msg = $Sync.FixMsg }
+        } else {
+            try { $msg = Invoke-Fix $id } catch { $st = 'err'; $err = $_.Exception.Message }
         }
+        if ($st -eq 'ok') { $Sync.FixResults[$id] = @{ ok = $true; msg = "$msg" }; Write-PcLog "OK  $msg" }
+        else { $Sync.FixResults[$id] = @{ ok = $false; msg = $err }; Write-PcLog "FEHLER  $id – $err" }
         Send-EngineLine ("@E|{0}|{1}|{2}" -f $i, [int]$sw.Elapsed.TotalMilliseconds, $st)
     }
+    if ($worker) { try { $worker.Runspace.Dispose() } catch {} }
     $gain = (Get-Volume -DriveLetter C).SizeRemaining - $before
     Write-PcLog ("Fertig. C: hat jetzt {0} mehr frei." -f (Format-Bytes ([math]::Max(0, $gain))))
     New-Item -ItemType Directory (Join-Path $Sync.Root "reports") -Force | Out-Null
@@ -254,23 +264,153 @@ function Invoke-Fixes([string[]]$Ids) {
     $Sync.State = 'fixed'
 }
 
+# Windows-/Treiber-Updates suchen, laden, installieren – still, in eigenem Thread mit hartem Zeitlimit
+# (Treiber 20 Min, sonst 55 Min; das Limit der Aktionsschleife liegt mit 60 Min darüber, damit hier eine klare Meldung entsteht).
 function Install-WindowsUpdates([string]$What) {
-    $s = New-Object -ComObject Microsoft.Update.Session
     $crit = if ($What -eq 'drivers') { "IsInstalled=0 and IsHidden=0 and Type='Driver'" } else { "IsInstalled=0 and IsHidden=0 and Type='Software'" }
-    Write-PcLog 'Suche Updates …'
-    $res = $s.CreateUpdateSearcher().Search($crit)
-    $col = New-Object -ComObject Microsoft.Update.UpdateColl
-    $skipped = @()
-    foreach ($u in $res.Updates) { if ($u.EulaAccepted) { [void]$col.Add($u) } else { $skipped += $u.Title } }
-    if ($col.Count -eq 0) { return 'Keine installierbaren Updates gefunden' + $(if ($skipped.Count) { " ($($skipped.Count) brauchen eine Lizenzbestätigung – bitte über Windows Update installieren)" }) }
-    Write-PcLog "Lade $($col.Count) Update(s) herunter …"
-    $dl = $s.CreateUpdateDownloader(); $dl.Updates = $col; [void]$dl.Download()
-    Write-PcLog 'Installiere …'
-    $in = $s.CreateUpdateInstaller(); $in.Updates = $col
-    $r = $in.Install()
-    $txt = @{ 2 = 'erfolgreich'; 3 = 'teilweise erfolgreich'; 4 = 'fehlgeschlagen'; 5 = 'abgebrochen' }[[int]$r.ResultCode]
-    if ([int]$r.ResultCode -ge 4) { throw "Installation $txt (Code $($r.ResultCode))" }
-    "$($col.Count) Update(s) $txt" + $(if ($r.RebootRequired) { ' – NEUSTART nötig' }) + $(if ($skipped.Count) { ", $($skipped.Count) übersprungen (Lizenzbestätigung über Windows Update)" })
+    $minutes = if ($What -eq 'drivers') { 20 } else { 55 }
+    $kind = if ($What -eq 'drivers') { 'Treiber-Update' } else { 'Update' }
+    $ps = [PowerShell]::Create()
+    [void]$ps.AddScript({
+            param($Crit, $Emit, $Kind)
+            function L([string]$m) { if ($Emit) { [Console]::Out.WriteLine(('@L|{0:HH:mm:ss}  {1}' -f (Get-Date), $m)); [Console]::Out.Flush() } }
+            try {
+                $s = New-Object -ComObject Microsoft.Update.Session
+                $s.ClientApplicationID = 'Youmu Compactor'
+                L "Suche $($Kind)s …"
+                $res = $s.CreateUpdateSearcher().Search($Crit)
+                $col = New-Object -ComObject Microsoft.Update.UpdateColl
+                $skipped = 0; $names = @()
+                foreach ($u in $res.Updates) { if ($u.EulaAccepted) { [void]$col.Add($u); $names += $u.Title } else { $skipped++ } }
+                if ($col.Count -eq 0) { return "Keine installierbaren $($Kind)s gefunden" + $(if ($skipped) { " ($skipped brauchen eine Lizenzbestätigung – bitte über Windows Update installieren)" } else { '' }) }
+                L "Lade $($col.Count) $Kind(s) herunter …"
+                $dl = $s.CreateUpdateDownloader(); $dl.Updates = $col; [void]$dl.Download()
+                L 'Installiere …'
+                $in = $s.CreateUpdateInstaller(); $in.Updates = $col; $in.ForceQuiet = $true
+                $r = $in.Install()
+                $txt = @{ 2 = 'erfolgreich'; 3 = 'teilweise erfolgreich'; 4 = 'fehlgeschlagen'; 5 = 'abgebrochen' }[[int]$r.ResultCode]
+                if ([int]$r.ResultCode -ge 4) { return "ERR|Installation $txt (Code $($r.ResultCode))" }
+                "$($col.Count) $Kind(s) $txt" + $(if ($r.RebootRequired) { ' – NEUSTART nötig' } else { '' }) + $(if ($skipped) { ", $skipped übersprungen (Lizenzbestätigung über Windows Update)" } else { '' }) + ': ' + (($names | Select-Object -First 5) -join '; ')
+            } catch { "ERR|$($_.Exception.Message)" }
+        }).AddArgument($crit).AddArgument([bool]$Sync.Emit).AddArgument($kind)
+    $h = $ps.BeginInvoke()
+    if (-not $h.AsyncWaitHandle.WaitOne($minutes * 60000)) {
+        try { [void]$ps.BeginStop($null, $null) } catch {}
+        throw "Windows Update ist nach $minutes Minuten nicht fertig geworden. Eine angefangene Installation läuft ggf. im Hintergrund weiter – später unter Einstellungen → Windows Update nachsehen."
+    }
+    $out = "$(@($ps.EndInvoke($h)) | Select-Object -Last 1)"
+    $ps.Dispose()
+    if ($out -like 'ERR|*') { throw $out.Substring(4) }
+    if (-not $out) { throw 'Windows Update hat kein Ergebnis geliefert' }
+    $out
+}
+
+# Große Datei/Ordner auf ein Datenlaufwerk umziehen: kopieren, prüfen, erst dann Original löschen.
+# Lag es auf dem Desktop, bleibt dort eine Verknüpfung. Rückgängig über Undo-DataMove.
+function Move-DataItem([string]$Arg) {
+    $src, $destDir = $Arg -split '\|', 2
+    $src = $src.TrimEnd('\')
+    if (-not (Test-Path -LiteralPath $src)) { throw "Nicht gefunden: $src" }
+    $it = Get-Item -LiteralPath $src -Force
+    if ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) { return 'Bereits verschoben' }
+    $dst = Join-Path $destDir $it.Name
+    if (Test-Path -LiteralPath $dst) { throw "Am Ziel gibt es schon »$($it.Name)« – nichts verändert" }
+    $isDir = $it.PSIsContainer
+    $a = if ($isDir) { Get-DirStats $src } else { [pscustomobject]@{ Bytes = [int64]$it.Length; Files = 1 } }
+    if ((Get-Volume -DriveLetter $destDir.Substring(0, 1)).SizeRemaining -lt $a.Bytes + 5GB) { throw "Zu wenig Platz auf $($destDir.Substring(0, 2))" }
+    New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+    Write-PcLog "Kopiere $src → $dst ($(Format-Bytes $a.Bytes)) …"
+    if ($isDir) { $null = robocopy $src $dst /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /MT:8 /NFL /NDL /NJH /NJS /NP }
+    else { $null = robocopy (Split-Path $src) $destDir $it.Name /COPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP }
+    $rc = $LASTEXITCODE
+    $ok = $rc -lt 8 -and $(if ($isDir) { $b = Get-DirStats $dst; $b.Files -ge $a.Files -and $b.Bytes -ge $a.Bytes } else { (Test-Path -LiteralPath $dst) -and (Get-Item -LiteralPath $dst -Force).Length -eq $it.Length })
+    if (-not $ok) {
+        if ($isDir) { cmd /c rd /s /q "`"$dst`"" | Out-Null } else { Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue }
+        throw "Kopieren fehlgeschlagen (robocopy $rc) – Original unverändert"
+    }
+    if ($isDir) { cmd /c rd /s /q "`"$src`"" | Out-Null } else { Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $src) { throw "Kopie liegt in $dst, aber das Original wird gerade benutzt und konnte nicht (ganz) entfernt werden – Programm schließen und den Rest in $src von Hand löschen" }
+    $desk = (Get-KnownFolders | Where-Object Name -eq 'Desktop').Path
+    if ($desk -and $src.StartsWith($desk.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        try { $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut("$src.lnk"); $lnk.TargetPath = $dst; $lnk.Save() } catch {}
+    }
+    $Sync.Freed += $a.Bytes
+    Add-Undo @{ kind = 'moved'; label = "»$($it.Name)« nach $destDir verschoben"; path = $src; name = $dst }
+    "»$($it.Name)« liegt jetzt in $dst ($(Format-Bytes $a.Bytes))"
+}
+
+function Undo-DataMove([string]$Orig, [string]$Now) {
+    if (-not (Test-Path -LiteralPath $Now)) { throw "Nicht mehr gefunden: $Now" }
+    if (Test-Path -LiteralPath $Orig) { throw "Am alten Ort liegt schon wieder etwas: $Orig" }
+    $it = Get-Item -LiteralPath $Now -Force
+    $a = if ($it.PSIsContainer) { Get-DirStats $Now } else { [pscustomobject]@{ Bytes = [int64]$it.Length; Files = 1 } }
+    if ((Get-Volume -DriveLetter $Orig.Substring(0, 1)).SizeRemaining -lt $a.Bytes + 2GB) { throw "Zu wenig Platz auf $($Orig.Substring(0, 2))" }
+    Remove-Item -LiteralPath "$Orig.lnk" -Force -ErrorAction SilentlyContinue
+    if ($it.PSIsContainer) { $null = robocopy $Now $Orig /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /MT:8 /NFL /NDL /NJH /NJS /NP }
+    else { $null = robocopy (Split-Path $Now) (Split-Path $Orig) $it.Name /COPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP }
+    if ($LASTEXITCODE -ge 8) { throw "Zurückkopieren fehlgeschlagen (robocopy $LASTEXITCODE) – Daten liegen weiter in $Now" }
+    if ($it.PSIsContainer) { cmd /c rd /s /q "`"$Now`"" | Out-Null } else { Remove-Item -LiteralPath $Now -Force }
+}
+
+# Spiel ohne Rückfragen deinstallieren (Steam/Epic öffnen bei ihrer eigenen Deinstallation Dialoge).
+# Launcher wird sauber beendet, dann Launcher-Eintrag + Spielordner entfernt. Spielordner sind zu groß für den Papierkorb.
+function Remove-Game([string]$Arg) {
+    $launcher, $appId, $path = $Arg -split '\|', 3
+    $path = "$path".TrimEnd('\')
+    $leaf = Split-Path $path -Leaf
+    if ($path.Length -lt 8 -or $path -match '^[A-Za-z]:\\?$' -or $path -match '(?i)^[A-Z]:\\(Windows|Program Files( \(x86\))?|ProgramData|Users)(\\[^\\]+)?$') { throw "Unsicherer Pfad – nichts gelöscht: $path" }
+    if (-not (Test-Path -LiteralPath $path)) { throw "Spielordner nicht gefunden: $path" }
+    $run = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($path + '\', [StringComparison]::OrdinalIgnoreCase) })
+    if ($run.Count) { throw "Spiel läuft gerade ($($run[0].ProcessName)) – bitte schließen und erneut versuchen" }
+    switch ($launcher) {
+        'Steam' {
+            if ($path -notmatch '(?i)\\steamapps\\common\\[^\\]+$' -or $appId -notmatch '^\d+$') { throw 'Kein Steam-Spielordner – nichts gelöscht' }
+            $lib = $path -replace '(?i)\\steamapps\\common\\[^\\]+$', ''
+            if (Get-Process steam -ErrorAction SilentlyContinue) {
+                $exe = Get-RegValue 'HKCU:\Software\Valve\Steam' 'SteamExe'
+                Write-PcLog 'Beende Steam kurz …'
+                if ($exe) { Start-Process -FilePath ($exe -replace '/', '\') -ArgumentList '-shutdown' -ErrorAction SilentlyContinue }
+                for ($i = 0; $i -lt 45 -and (Get-Process steam -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
+                if (Get-Process steam -ErrorAction SilentlyContinue) { throw 'Steam ließ sich nicht beenden – bitte Steam schließen und erneut versuchen. Nichts gelöscht.' }
+            }
+            Remove-Item -LiteralPath (Join-Path $lib "steamapps\appmanifest_$appId.acf") -Force -ErrorAction SilentlyContinue
+            foreach ($sub in 'downloading', 'shadercache', 'temp') { $d = Join-Path $lib "steamapps\$sub\$appId"; if (Test-Path -LiteralPath $d) { cmd /c rd /s /q "`"$d`"" | Out-Null } }
+        }
+        'Epic' {
+            $man = @(Get-ChildItem "$env:ProgramData\Epic\EpicGamesLauncher\Data\Manifests" -Filter *.item -ErrorAction SilentlyContinue | Where-Object {
+                    try { "$((Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).InstallLocation)".TrimEnd('\') -eq $path } catch { $false } })
+            if (-not $man.Count) { throw 'Epic-Eintrag nicht gefunden – nichts gelöscht' }
+            $epic = @(Get-Process EpicGamesLauncher -ErrorAction SilentlyContinue)
+            if ($epic.Count) {
+                Write-PcLog 'Beende den Epic Games Launcher kurz …'
+                foreach ($p in $epic) { [void]$p.CloseMainWindow() }
+                for ($i = 0; $i -lt 15 -and (Get-Process EpicGamesLauncher -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
+                Get-Process EpicGamesLauncher -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                Start-Sleep 2
+            }
+            foreach ($m in $man) { Remove-Item -LiteralPath $m.FullName -Force -ErrorAction SilentlyContinue }
+            $dat = "$env:ProgramData\Epic\UnrealEngineLauncher\LauncherInstalled.dat"
+            if (Test-Path -LiteralPath $dat) {
+                try {
+                    $j = [IO.File]::ReadAllText($dat) | ConvertFrom-Json
+                    $j.InstallationList = @($j.InstallationList | Where-Object { "$($_.InstallLocation)".TrimEnd('\') -ne $path })
+                    [IO.File]::WriteAllText($dat, ($j | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
+                } catch { Write-PcLog "Epic-Liste nicht angepasst: $($_.Exception.Message)" }
+            }
+        }
+        default { throw "Für »$launcher« nicht möglich – bitte über den Launcher deinstallieren" }
+    }
+    $b = (Get-DirStats $path).Bytes
+    Write-PcLog "Lösche $path ($(Format-Bytes $b)) …"
+    $it = Get-Item -LiteralPath $path -Force
+    if ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        $tgt = "$(@($it.Target)[0])"   # vom Tool verschoben: Ziel löschen, dann die Verknüpfung
+        if ($tgt -and (Test-Path -LiteralPath $tgt)) { cmd /c rd /s /q "`"$tgt`"" | Out-Null }
+        cmd /c rmdir "`"$path`"" | Out-Null
+    } else { cmd /c rd /s /q "`"$path`"" | Out-Null }
+    $Sync.Freed += $b
+    if (Test-Path -LiteralPath $path) { return "»$leaf« vom Launcher entfernt, einige Dateien waren gesperrt – Rest in $path nach einem Neustart löschen" }
+    "»$leaf« deinstalliert ($(Format-Bytes $b) frei)"
 }
 
 # Spiel auf ein anderes Laufwerk umziehen; am alten Ort bleibt eine Verknüpfung (Junction), damit Launcher nichts merken

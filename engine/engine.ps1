@@ -9,7 +9,7 @@ $global:Sync = [hashtable]::Synchronized(@{
         State = 'idle'; Progress = 0; Step = ''
         Findings = [System.Collections.ArrayList]::new()
         Log = [System.Collections.ArrayList]::new()
-        Data = @{}; System = @{}; FixResults = @{}; Report = $null; Root = $Dir; Emit = $true; Freed = [int64]0
+        Data = @{}; System = @{}; FixResults = @{}; Report = $null; Root = $Dir; Emit = $true; Freed = [int64]0; EngineDir = $PSScriptRoot
     })
 
 foreach ($f in 'common.ps1', 'checks.ps1', 'layout.ps1', 'settings.ps1', 'debloat.ps1', 'hwdeep.ps1', 'fixes.ps1', 'plain.ps1') { . (Join-Path $PSScriptRoot $f) }

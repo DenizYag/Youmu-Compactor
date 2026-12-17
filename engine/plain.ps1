@@ -6,7 +6,7 @@
 #       info   = nur zur Info, in der einfachen Ansicht ausgeblendet
 #       kept   = von dir auf »Behalten« gesetzt
 
-$script:AskFix = '^(uninstall|startup-off|svc-manual|move-folder|remove-oldcopy|net-reset|hibernate-off|faststart-off|sfc|dism-restore|chkdsk|mouseaccel-off|powerplan|defender-fullscan|uac-default|uac-on|dupes-recycle|installers-recycle|pagefile-auto|winget)\b'
+$script:AskFix = '^(uninstall|startup-off|svc-manual|move-folder|move-item|remove-oldcopy|net-reset|hibernate-off|faststart-off|sfc|dism-restore|chkdsk|mouseaccel-off|powerplan|defender-fullscan|uac-default|uac-on|dupes-recycle|installers-recycle|pagefile-auto|winget)\b'
 $script:JunkApps = 'TikTok|Instagram|Facebook|Disney|Solitaire|BingNews|BingWeather|BingSearch|Clipchamp|MixedReality|FeedbackHub|GetHelp|SkypeApp|PowerAutomate|DevHome|ZuneVideo|ZuneMusic|Spotify|CandyCrush|Netflix|Xing|LinkedIn|Messenger|Prime ?Video|WhatsApp'
 
 $script:GroupText = @{
@@ -15,7 +15,16 @@ $script:GroupText = @{
     appx    = @('Vorinstallierte Werbe-Apps entfernen', 'Apps, die Windows ungefragt mitbringt. Lassen sich im Microsoft Store jederzeit wieder installieren.')
     appx2   = @('Weitere Microsoft-Apps entfernen', 'Microsoft-Apps, die manche nutzen (Outlook, To Do, Kontakte, Remotehilfe). Nur entfernen, wenn du sie nicht brauchst.')
     debloat = @('Windows entschlacken', 'Schaltet Telemetrie, Copilot, Recall, Widgets, automatische Werbe-Apps sowie unnötige Hintergrunddienste, Aufgaben und Komponenten ab. Alles über »Rückgängig« zurückholbar.')
-    winupd  = @('Windows-Updates installieren', 'Sicherheits- und Treiber-Updates direkt von Microsoft.')
+    winupd  = @('Windows- und Treiber-Updates installieren', 'Sicherheits- und Treiber-Updates direkt von Microsoft, still im Hintergrund.')
+    bigmove = @('Große Einzeldateien vom Windows-Laufwerk auslagern', 'Desktop und Downloads bleiben, wo sie sind – Programme legen dort Verknüpfungen und Zwischendateien ab, und der Desktop ist deine Arbeitsfläche. Ausgelagert werden nur große, selten gebrauchte Brocken (Videos, Archive, ISO-Abbilder, alte Installer). Auf dem Desktop bleibt eine Verknüpfung.')
+}
+
+# Erste Zeile bzw. erster Satz – für den Vergleich »Untertitel = Warum?«
+function Get-FirstLine([string]$S) { "$(("$S" -split "`n")[0])".Trim() }
+function Test-SameText([string]$A, [string]$B) {
+    $n = { param($x) ("$x" -replace '[\s\.…!]+', ' ').Trim().ToLowerInvariant() }
+    $a1 = & $n $A; $b1 = & $n $B
+    $a1 -and $b1 -and $a1 -eq $b1
 }
 
 function Get-KeepList {
@@ -30,7 +39,7 @@ function Set-SimpleView {
     foreach ($f in $Sync.Findings) {
         $fx = @($f.fixes)
         $p = $fx | Where-Object { $_.id -notmatch '^(open|run|start-app):' } | Select-Object -First 1
-        $kind = $null; $grp = ''; $st = $f.title; $why = $f.rec; $todo = ''
+        $kind = $null; $grp = ''; $st = $f.title; $why = $f.rec; $todo = ''; $sub = ''
         $id = $f.id
         $quiet = $f.sev -in 'ok', 'info'   # nichts zu tun → keine Aufgabe erzwingen
 
@@ -60,13 +69,13 @@ function Set-SimpleView {
             }
             '^svc-(?!count$|failed$)' { $st = ($f.title -replace '^Dienst: (.*)$', 'Dienst »$1« nur bei Bedarf starten'); $why = 'Läuft sonst ständig im Hintergrund. Startet weiterhin, sobald das Programm ihn braucht.' }
             '^st-' { $st = ($f.title -replace '^Autostart: (.*)$', '$1 nicht mehr mit Windows starten'); $why = 'Das Programm lässt sich weiterhin ganz normal öffnen. Was du täglich brauchst: auf »Behalten« setzen.' }
-            '^secureboot$' { if ($quiet) { $kind = 'info'; break }; $kind = 'manual'; $st = 'Secure Boot ist aus'; $todo = 'Nur wichtig, wenn ein Spiel es verlangt (z. B. Valorant, neuere Call of Duty / Battlefield). Einschalten im BIOS: »CSM Support« auf Disabled, dann »Secure Boot« auf Enabled. Wenn du es nicht brauchst: »Behalten«.' }
+            '^secureboot$' { if ($quiet) { $kind = 'info'; break }; $kind = 'manual'; $st = 'Secure Boot ist aus'; $todo = (Get-BiosHow 'secureboot'); $why = 'Nur wichtig, wenn ein Spiel mit Anti-Cheat es verlangt. Wenn du es nicht brauchst: »Behalten«.' }
             '^av-excl$' { $kind = 'manual'; $st = 'Ausnahmen im Virenschutz prüfen'; $todo = 'Schau, ob du jede Ausnahme selbst angelegt hast. Schadsoftware trägt sich dort gern ein. Unbekannte Einträge entfernen.' }
             '^disk-\d+$' {
                 if ($quiet) { $kind = 'info'; break }
                 if ($f.sev -in 'medium', 'high', 'critical' -or $f.title -notmatch 'alte Festplatte') { $kind = 'manual'; $todo = $f.rec; break }  # Lesefehler/Verschleiß: »SOFORT sichern« nicht überschreiben
                 $kind = 'manual'; $st = ($f.title -replace '^Laufwerk (.+?) \(.*?([A-Z]):\).*$', 'Alte Festplatte $2: ($1)'); $todo = 'Diese Festplatte nur als Ablage für Dinge nutzen, die man neu laden kann (Spiele, Downloads). Wichtige Dateien nie nur dort speichern.' }
-            '^av-full$' { $kind = 'ask'; $st = 'Vollständigen Virenscan starten'; $why = 'Läuft im Hintergrund, du kannst normal weiterarbeiten.' }
+            '^av-full$' { $kind = 'ask'; $st = 'Vollständigen Virenscan starten'; $sub = 'Läuft im Hintergrund, du kannst normal weiterarbeiten.'; $why = 'Der Schnellscan prüft nur die üblichen Verstecke. Der vollständige Scan durchsucht jede Datei auf allen Laufwerken und findet auch gut versteckte Schadsoftware.' }
             '^dl-installers$' { $st = 'Alte Installationsdateien aus »Downloads« löschen'; $why = ($f.title -replace '^(\d+).*\((.*)\)$', '$1 Setup-Dateien und Archive ($2). Sie landen im Papierkorb.') }
             '^dupes$' { if ($quiet) { $kind = 'info'; break }; $kind = 'ask'; $st = 'Doppelte Dateien löschen'; $why = 'Von jeder Datei bleibt eine Kopie, der Rest wandert in den Papierkorb.' }
             '^path$' { $kind = 'auto'; $st = 'Kaputte Einträge in der PATH-Variable entfernen'; $why = 'Verweise auf Ordner, die es nicht mehr gibt. Ein Backup wird angelegt.' }
@@ -85,9 +94,11 @@ function Set-SimpleView {
             '^(clean-(?!total)|recycle$)' { $grp = 'clean' }
             '^appx-' { $grp = $(if ($id -match $script:JunkApps) { 'appx' } else { 'appx2' }) }
             '^plan$' { $kind = 'plansum' }
+            '^plan-game-' { $kind = 'plan'; $st = ($f.title -replace ' \(\d[^)]*\)', ''); break }
             '^plan-' { $kind = 'plan' }
-            '^(game-old-|kf-)' { if ($plan.Count) { $kind = 'info' } }
-            '^game-(hdd|c)-(.+)$' { if ($plan -contains "plan-game-$($Matches[2])") { $kind = 'info' } }  # sonst zwei Aufgaben für dasselbe Spiel
+            '^game-old-' {   # Empfehlung deinstallieren; »Verschieben« bleibt als zweite Wahl im selben Fund (pick = Deinstallieren)
+                $kind = 'ask'; $st = ($f.title -replace '^»(.+?)« (seit .*?) \(.*\)$', '»$1« deinstallieren ($2)'); break }
+            '^big-' { $kind = 'ask'; $grp = 'bigmove'; break }
             '^(vol-[A-Z]|unused-[A-Z])$' { if ($plan.Count) { $kind = 'info' } }
             '^(tasks|svc-count|procs|progs|prog-dups|layout|use-[A-Z]|bigfiles|games|drv-overview|drv-old|sys-errors|app-crash|app-hang|stress|vfx|anticheat|hosts|bitlocker|bios|clean-total|dl-old|cpu-temp|winsxs|dism|fscheck|unused|upd-.*)$' { if ($f.sev -notin 'medium', 'high', 'critical') { $kind = 'info' } }  # Ernstes (z. B. Systemabbild beschädigt, 85 °C) bleibt eine Aufgabe
         }
@@ -106,7 +117,18 @@ function Set-SimpleView {
         }
         if ($keep -contains $id) { $kind = 'kept'; $f.kept = $true }
 
-        $f.kind = $kind; $f.group = $grp; $f.stitle = $st; $f.swhy = $why; $f.todo = $todo
+        # Untertitel (Zeile unter dem Titel) und »Warum« dürfen nie gleich lauten.
+        # sub = kurz, was passiert (Hinweis der Aktion); bei Anleitungen die erste Zeile von »So geht's«.
+        if (-not $sub) {
+            if ($kind -eq 'manual') { $sub = Get-FirstLine $todo }
+            elseif ($p -and $p.note) { $sub = Get-FirstLine (($p.note -split '(?<=\.)\s')[0]) }
+        }
+        if ((Test-SameText $sub $why) -or (Test-SameText $sub (Get-FirstLine $why))) { $sub = '' }
+        $vis = if ($sub) { $sub } elseif ($kind -eq 'manual' -and $todo) { Get-FirstLine $todo } else { Get-FirstLine $why }   # so zeigt es die App
+        if ((Test-SameText $why $st) -or ($kind -eq 'manual' -and ((Test-SameText $why $vis) -or (Test-SameText $why $todo))) -or ($sub -and (Test-SameText $why $sub))) {
+            $why = if ($f.rec -and -not (Test-SameText $f.rec $vis) -and -not (Test-SameText $f.rec $st) -and -not (Test-SameText $f.rec $todo)) { $f.rec } else { ' ' }   # ' ' statt '': die App fiele sonst auf »rec« zurück
+        }
+        $f.kind = $kind; $f.group = $grp; $f.stitle = $st; $f.swhy = $why; $f.todo = $todo; $f.sub = $sub
         $f.pick = $(if ($p) { $p.id } else { '' })
         $f.ready = [bool]($p -and $p.available)
     }

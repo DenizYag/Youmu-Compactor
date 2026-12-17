@@ -56,11 +56,23 @@ function Test-Debloat {
     }
     if ($script:IsAdmin) {
         foreach ($n in $script:BloatFeatures.Keys) {
-            $f = Get-WindowsOptionalFeature -Online -FeatureName $n -ErrorAction SilentlyContinue
-            if (-not $f -or $f.State -ne 'Enabled') { continue }
+            if ((Get-OptionalFeatureState $n) -ne 'Enabled') { continue }
             Add-Finding windows "debloat-feat-$n" "Windows-Komponente: $($script:BloatFeatures[$n])" 'low' $n 'Wird nicht gebraucht und lässt sich jederzeit wieder einschalten.' @(New-Fix "feature-off:$n" "Komponente $n entfernen" -Admin)
         }
     }
+}
+
+# Zustand einer Windows-Komponente ohne DISM (Get-WindowsOptionalFeature kann minutenlang auf die Wartung warten):
+# erst Registry (sofort), sonst WMI mit Zeitlimit. Unbekannt -> $null (dann kein Fund).
+function Get-OptionalFeatureState([string]$Name) {
+    $k = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Notifications\OptionalFeatures\$Name"
+    $sel = (Get-ItemProperty -LiteralPath $k -Name Selection -ErrorAction SilentlyContinue).Selection
+    if ($null -ne $sel) { return $(if ([int]$sel -eq 1) { 'Enabled' } else { 'Disabled' }) }
+    try {
+        $f = Get-CimInstance Win32_OptionalFeature -Filter "Name='$Name'" -OperationTimeoutSec 15 -ErrorAction Stop
+        if ($f) { return $(if ($f.InstallState -eq 1) { 'Enabled' } else { 'Disabled' }) }
+    } catch {}
+    $null
 }
 
 function Disable-BloatService([string]$Name) {
@@ -80,9 +92,12 @@ function Disable-BloatTask([string]$Arg) {
 }
 
 function Disable-BloatFeature([string]$Name) {
-    $r = Disable-WindowsOptionalFeature -Online -FeatureName $Name -NoRestart -ErrorAction Stop
+    # dism.exe mit Zeitlimit statt Disable-WindowsOptionalFeature (das kann unbegrenzt auf die Windows-Wartung warten)
+    $o = Invoke-NativeTimeout 'dism.exe' "/Online /Disable-Feature /FeatureName:$Name /NoRestart /English" 300
+    if ($null -eq $o) { throw 'Windows-Wartung hat nicht rechtzeitig geantwortet – bitte nach einem Neustart erneut versuchen' }
+    if ($o -notmatch '(?i)completed successfully|restart') { throw (($o -split "`n" | Where-Object { $_ -match '(?i)error' } | Select-Object -First 1) + '').Trim() }
     Add-Undo @{ kind = 'feature'; label = "Komponente $Name entfernt"; name = $Name }
-    "Komponente $Name entfernt" + $(if ($r.RestartNeeded) { ' – wirkt nach Neustart' })
+    "Komponente $Name entfernt" + $(if ($o -match '(?i)restart') { ' – wirkt nach Neustart' })
 }
 
 # Stille Deinstallation, wo der Installer es erlaubt; sonst normales Deinstallationsfenster
