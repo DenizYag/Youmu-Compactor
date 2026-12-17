@@ -1,4 +1,4 @@
-<p align="center"><img src="app/app.png" width="96" alt="Youmu Compactor"></p>
+<p align="center"><img src="docs/youmu-icon.png" width="96" alt="Youmu Compactor"></p>
 
 # Youmu Compactor
 
