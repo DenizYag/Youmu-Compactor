@@ -23,12 +23,23 @@ static class Theme
     public static readonly Color Orange = Color.FromArgb(255, 128, 64);
     public static readonly Color Red = Color.FromArgb(255, 96, 112);
     public static readonly Color Violet = Color.FromArgb(160, 170, 255);
+    // Herbstlaub: Ahornrot, Orange, Gold, Weinrot
+    public static readonly Color LeafRed = Color.FromArgb(222, 74, 48), LeafOrange = Color.FromArgb(242, 128, 44), LeafGold = Color.FromArgb(238, 184, 64), LeafWine = Color.FromArgb(184, 48, 66);
+    public static readonly Color[] Autumn = { LeafRed, LeafOrange, LeafGold, LeafWine, LeafOrange };
 
     /// Kristallglas-Fläche: dunkles Glas, heller Lichtreflex oben, feine Kante, kleine Facette rechts oben.
     public static void Glass(Graphics g, RectangleF r, float radius, Color accent, bool hover = false)
     {
         using var p = Round(r, radius);
-        using (var b = new System.Drawing.Drawing2D.LinearGradientBrush(r, A(Surface2, 250), A(Surface, 250), 90f)) g.FillPath(b, p);
+        using (var b = new System.Drawing.Drawing2D.LinearGradientBrush(r, A(Surface2, 238), A(Surface, 242), 90f)) g.FillPath(b, p);
+        // Kristallglas: schräge Facetten-Bänder (Lichtbrechung), auf die Fläche beschnitten
+        var st = g.Save(); g.SetClip(p, System.Drawing.Drawing2D.CombineMode.Intersect);
+        float fw = Math.Min(r.Width * 0.22f, 90);
+        using (var fb = new SolidBrush(Color.FromArgb(hover ? 11 : 7, 255, 255, 255)))
+            g.FillPolygon(fb, new[] { new PointF(r.X + r.Width * 0.18f, r.Y), new PointF(r.X + r.Width * 0.18f + fw, r.Y), new PointF(r.X + r.Width * 0.18f + fw - r.Height * 0.9f, r.Bottom), new PointF(r.X + r.Width * 0.18f - r.Height * 0.9f, r.Bottom) });
+        using (var fb2 = new SolidBrush(A(accent, hover ? 12 : 7)))
+            g.FillPolygon(fb2, new[] { new PointF(r.Right - fw * 0.9f, r.Y), new PointF(r.Right, r.Y), new PointF(r.Right, r.Y + r.Height * 0.5f) });
+        g.Restore(st);
         var hr = new RectangleF(r.X + 1, r.Y + 1, r.Width - 2, Math.Max(2, r.Height * 0.45f));
         using (var hp = Round(hr, radius))
         using (var hb = new System.Drawing.Drawing2D.LinearGradientBrush(hr, Color.FromArgb(hover ? 30 : 20, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f)) g.FillPath(hb, hp);
@@ -37,6 +48,16 @@ static class Theme
         float f = Math.Min(14, r.Height * 0.3f);
         using var fp = new Pen(A(Color.White, hover ? 90 : 50), 1f);
         g.DrawLine(fp, r.Right - radius - f, r.Y + 1.5f, r.Right - 1.5f, r.Y + radius + f * 0.4f);
+        // kleine Kristalle wachsen aus der linken oberen Ecke
+        if (r.Width >= 150 && r.Height >= 56)
+        {
+            var b0 = new PointF(r.X + 5, r.Y + 5);
+            var ca = Mix(accent, Cyan, 0.4);
+            Deco.Crystal(g, new PointF(b0.X + 4, b0.Y), 9, 6f, -12, Magenta, hover ? 150 : 105);
+            Deco.Crystal(g, new PointF(b0.X, b0.Y + 4), 8, 5.5f, -78, Silver, hover ? 150 : 105);
+            Deco.Crystal(g, b0, 13, 8f, -45, ca, hover ? 175 : 125);
+            Deco.Sparkle(g, new PointF(b0.X - 7, b0.Y - 7), 1.8f, Color.White, hover ? 220 : 150);
+        }
     }
 
     /// Ein paar schwebende Kirschblütenblätter als Hintergrund-Deko.
@@ -253,6 +274,7 @@ class NeonButton : Control
         using var path = Theme.Round(r, 8);
         if (Primary && Enabled)
         {
+            using (var bb = new SolidBrush(Theme.A(Theme.Bg, 215))) g.FillPath(bb, path);
             for (int i = hover ? 4 : 2; i >= 1; i--) { using var gp = new Pen(Theme.A(acc, 30), i * 2.2f); g.DrawPath(gp, path); }
             using var fill = new LinearGradientBrush(r, Theme.A(acc, down ? 90 : hover ? 70 : 48), Theme.A(Theme.Magenta, down ? 70 : hover ? 55 : 34), 0f);
             g.FillPath(fill, path);
@@ -260,9 +282,15 @@ class NeonButton : Control
         }
         else
         {
-            using var fill = new SolidBrush(hover && Enabled ? Theme.Hover : Theme.Surface2); g.FillPath(fill, path);
+            using var fill = new LinearGradientBrush(r, hover && Enabled ? Theme.Hover : Theme.Surface2, Theme.Surface, 90f); g.FillPath(fill, path);
             using var bp = new Pen(hover && Enabled ? Theme.A(acc, 180) : Theme.Line, 1.2f); g.DrawPath(bp, path);
         }
+        // Glanz oben und Facetten-Kante rechts (Kristallglas)
+        var hr = new RectangleF(r.X + 2, r.Y + 1.5f, r.Width - 4, r.Height * 0.42f);
+        using (var hp = Theme.Round(hr, 6))
+        using (var hb = new LinearGradientBrush(hr, Color.FromArgb(hover ? 34 : 22, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f)) g.FillPath(hb, hp);
+        if (Enabled) using (var fp = new Pen(Theme.A(Color.White, hover ? 110 : 60), 1f)) g.DrawLine(fp, r.Right - 16, r.Y + 1.5f, r.Right - 2, r.Y + 11);
+        if (Primary && Enabled) { Deco.Sparkle(g, new PointF(r.Right - 9, r.Y + 6), hover ? 2.6f : 2f, Color.White, hover ? 220 : 160); }
         var fc = !Enabled ? Theme.Dim : Primary ? Color.White : hover ? acc : Theme.Text;
         var textRect = Rectangle.Round(r);
         if (!string.IsNullOrEmpty(Glyph))
@@ -306,6 +334,15 @@ class NeonDialog : Form
             {
                 var g = e.Graphics; Theme.Hq(g);
                 Deco.Glow(g, new PointF(artW / 2f, side.Height - 40), artW * 0.8f, youmu == Mascot.Mood.Worried ? Theme.Amber : accent, 34);
+                Deco.Glow(g, new PointF(0, 0), artW, Theme.Magenta, 16);
+                // Schatten hinter der Figur, hängende Kristalle oben, Cluster unten, Herbstlaub
+                YoumuArt.Shadow(g, artW * 0.42f, side.Height * 0.7f, side.Height * 0.62f, false, Theme.Magenta, 16);
+                YoumuArt.Shadow(g, artW * 0.8f, side.Height + 20, side.Height * 0.9f, true, Theme.Cyan, 12);
+                var rnd = new Random(5);
+                for (float x = 6; x < sideW; x += 13 + rnd.Next(14)) { float hh = 8 + rnd.Next(22); Deco.Crystal(g, new PointF(x, -2), hh, hh * 0.38f, 180 + rnd.Next(-12, 12), rnd.Next(3) == 0 ? Theme.Magenta : accent, 60 + rnd.Next(40)); }
+                Deco.Cluster(g, new PointF(artW * 0.15f, side.Height + 6), 70, 14, 6, rnd, 70);
+                for (int i = 0; i < 6; i++) Deco.Leaf(g, new PointF(rnd.Next(8, artW), rnd.Next(30, side.Height - 20)), 6 + rnd.Next(5), rnd.Next(360), Theme.Autumn[i % Theme.Autumn.Length], 90 + rnd.Next(60));
+                for (int i = 0; i < 6; i++) Deco.Sparkle(g, new PointF(rnd.Next(4, artW), rnd.Next(10, side.Height)), 1.5f + rnd.Next(3), i % 2 == 0 ? Theme.Cyan : Theme.Magenta, 120 + rnd.Next(100));
                 var fig = YoumuArt.Figure(Math.Min(190, side.Height - 30), true, accent);
                 if (fig != null) g.DrawImageUnscaled(fig, (artW - fig.Width) / 2 + 6, side.Height - fig.Height + YoumuArt.Pad - 4);
                 else
@@ -319,7 +356,12 @@ class NeonDialog : Form
             Controls.Add(side);
         }
         var head = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Theme.Surface };
-        head.Paint += (_, e) => { Theme.Hq(e.Graphics); using var f = Theme.Display(14f); Theme.GlowText(e.Graphics, title, f, accent, new PointF(0, 4), 5); };
+        head.Paint += (_, e) =>
+        {
+            var g = e.Graphics; Theme.Hq(g); using var f = Theme.Display(14f); Theme.GlowText(g, title, f, accent, new PointF(0, 4), 5);
+            Deco.Leaf(g, new PointF(head.Width - 170, 14), 8, 30, Theme.LeafOrange, 150); Deco.Leaf(g, new PointF(head.Width - 196, 26), 6, -40, Theme.LeafRed, 120);
+            Deco.Divider(g, 0, head.Width - 10, head.Height - 6, accent);
+        };
         var txt = new TextBox { Text = body.Replace("\r\n", "\n").Replace("\n", "\r\n"), Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = sz.Height > 520 ? ScrollBars.Vertical : ScrollBars.None, TabStop = false };
         Theme.StyleText(txt, false); txt.ForeColor = Theme.Text; txt.Font = bodyFont;
         var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 46, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Surface, Padding = new Padding(0, 6, 0, 0) };
@@ -337,7 +379,16 @@ class NeonDialog : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        using var p = new Pen(Theme.A(Theme.Cyan, 90)); e.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+        var g = e.Graphics; Theme.Hq(g);
+        // Kristallsaum oben (im freien Rand über dem Titel)
+        var rnd = new Random(3);
+        for (float x = 4; x < Width; x += 12 + rnd.Next(16))
+        {
+            bool right = x > Width * 0.55f;
+            float hh = right ? 8 + rnd.Next(14) : 4 + rnd.Next(7);
+            Deco.Crystal(g, new PointF(x, -1), hh, hh * 0.38f, 180 + rnd.Next(-12, 12), rnd.Next(3) == 0 ? Theme.Magenta : Theme.Cyan, right ? 80 + rnd.Next(50) : 50 + rnd.Next(30));
+        }
+        using var p = new Pen(Theme.A(Theme.Cyan, 90)); g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
     }
 }
 

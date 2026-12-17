@@ -80,6 +80,25 @@ static class YoumuArt
         return bmp;
     }
 
+    /// Schatten im Hintergrund: eingefärbte Silhouette aus dem Bild (mit weichem Schimmer und leichtem
+    /// Kirschblüten-Versatz wie Lichtbrechung). cx = Mitte, bottom = Unterkante; darf über den Rand ragen.
+    public static void Shadow(Graphics g, float cx, float bottom, float h, bool flip, Color c, int alpha)
+    {
+        if (Img == null || h < 8 || alpha <= 0) return;
+        float w = h * Img.Width / Img.Height;
+        var dst = new RectangleF(cx - w / 2, bottom - h, w, h);
+        var st = g.Save();
+        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        if (flip) { g.TranslateTransform(dst.X * 2 + dst.Width, 0); g.ScaleTransform(-1, 1); }
+        void Draw(RectangleF r, Color col, float a) { using var ia = Tint(col, a); g.DrawImage(Img, Rectangle.Round(r), 0, 0, Img.Width, Img.Height, GraphicsUnit.Pixel, ia); }
+        float k = alpha / 255f, grow = h / 110f;
+        for (int i = 3; i >= 1; i--) Draw(RectangleF.Inflate(dst, i * grow, i * grow), c, k * 0.22f);
+        Draw(new RectangleF(dst.X + h / 160f + 1, dst.Y, dst.Width, dst.Height), Theme.Magenta, k * 0.35f);
+        Draw(dst, c, k);
+        g.Restore(st);
+    }
+
     /// Farbmatrix: alle Pixel in Farbe c, Deckkraft = Bild-Alpha · alpha.
     static ImageAttributes Tint(Color c, float alpha)
     {
@@ -138,9 +157,11 @@ static class YoumuArt
 static class Deco
 {
     /// Markiert Steuerelemente, die den Kristall-Hintergrund zeichnen (Kinder malen ihn dann passend dahinter).
-    public interface IBackdrop { }
+    /// Style wählt die Variante (Anordnung gespiegelt/verschoben bzw. Seitenleiste), damit nicht jede Seite gleich aussieht.
+    public interface IBackdrop { int Style => 0; }
+    public const int SideStyle = 10;
 
-    static readonly Dictionary<(int, int), Bitmap> bgCache = new();
+    static readonly Dictionary<(int, int, int), Bitmap> bgCache = new();
 
     /// Äußerstes Hintergrund-Element (Seite) über c finden, samt Versatz von c darin.
     static Control Root(Control c, out Point off)
@@ -159,7 +180,7 @@ static class Deco
     public static void Backdrop(Graphics g, Control c)
     {
         var root = Root(c, out var off) ?? c;
-        var b = Get(root.ClientSize);
+        var b = Get(root.ClientSize, (root as IBackdrop)?.Style ?? 0);
         if (b == null) { g.Clear(Theme.Bg); return; }
         var cm = g.CompositingMode; g.CompositingMode = CompositingMode.SourceCopy;
         g.DrawImage(b, new Rectangle(0, 0, c.Width, c.Height), new Rectangle(off.X, off.Y, c.Width, c.Height), GraphicsUnit.Pixel);
@@ -173,49 +194,230 @@ static class Deco
         else g.Clear(c.Parent?.BackColor ?? Theme.Bg);
     }
 
-    static Bitmap Get(Size s)
+    /// Hintergrund wird je Größe und Variante genau einmal gerendert und dann nur noch kopiert.
+    static Bitmap Get(Size s, int style)
     {
         if (s.Width < 2 || s.Height < 2) return null;
-        var key = (s.Width, s.Height);
+        var key = (s.Width, s.Height, style);
         if (bgCache.TryGetValue(key, out var b)) return b;
-        if (bgCache.Count >= 8) { foreach (var x in bgCache.Values) x.Dispose(); bgCache.Clear(); }
+        if (bgCache.Count >= 10) { foreach (var x in bgCache.Values) x.Dispose(); bgCache.Clear(); }
         b = new Bitmap(s.Width, s.Height, PixelFormat.Format32bppPArgb);
-        using (var g = Graphics.FromImage(b)) Paint(g, s.Width, s.Height);
+        using (var g = Graphics.FromImage(b)) { if (style == SideStyle) PaintSide(g, s.Width, s.Height); else Paint(g, s.Width, s.Height, style); }
         bgCache[key] = b;
         return b;
     }
 
-    static void Paint(Graphics g, int w, int h)
+    static float R(Random r, float a, float b) => a + (float)r.NextDouble() * (b - a);
+    static readonly Color[] Ice = { Theme.Cyan, Theme.Silver, Theme.Magenta, Theme.Violet };
+
+    /// Seitenhintergrund: Nachtblau mit Schimmer, Tiefen-Kristalle (unscharf), Youmu-Schatten, Kristall-Cluster
+    /// an den Rändern, schwebende Splitter, Herbstblätter, Kirschblüten, Funkeln. Alles originale Formen außer den
+    /// Schatten (eingefärbte Silhouette aus dem Bild des Nutzers).
+    static void Paint(Graphics g, int w, int h, int style)
     {
         Theme.Hq(g);
+        var rnd = new Random(7 + style * 131);
+        bool mir = style % 2 == 1;
+        float X(float x) => mir ? w - x : x;
+        float Ang(float a) => mir ? -a : a;
+        float m = Math.Max(w, h), area = w * h / 1_000_000f;
         var full = new Rectangle(0, 0, w, h);
-        using (var lg = new LinearGradientBrush(full, Theme.Bg, Theme.Mix(Theme.Bg, Theme.Surface, 0.55), 90f)) g.FillRectangle(lg, full);
-        // weicher Schimmer: Jade oben rechts, Kirschblüte unten rechts, Silber links unten
-        Glow(g, new PointF(w * 0.9f, -h * 0.08f), Math.Max(w, h) * 0.42f, Theme.Cyan, 22);
-        Glow(g, new PointF(w * 1.02f, h * 1.05f), Math.Max(w, h) * 0.34f, Theme.Magenta, 20);
-        Glow(g, new PointF(-w * 0.05f, h * 1.02f), Math.Max(w, h) * 0.25f, Theme.Silver, 10);
+        using (var lg = new LinearGradientBrush(full, Theme.Bg, Theme.Mix(Theme.Bg, Theme.Surface, 0.6), 90f)) g.FillRectangle(lg, full);
+        // weicher Schimmer: Jade, Kirschblüte, Silber und ein warmer Herbstton
+        Glow(g, new PointF(X(w * 0.9f), -h * 0.08f), m * 0.45f, Theme.Cyan, 24);
+        Glow(g, new PointF(X(w * 1.02f), h * 1.05f), m * 0.36f, Theme.Magenta, 22);
+        Glow(g, new PointF(X(-w * 0.05f), h * 1.02f), m * 0.28f, Theme.Silver, 12);
+        Glow(g, new PointF(X(w * 0.18f), h * 0.12f), m * 0.24f, Theme.LeafOrange, 9);
+        Glow(g, new PointF(X(w * 0.55f), h * 0.55f), m * 0.3f, Theme.Violet, 7);
+
+        // 1) Tiefe: große, unscharfe Kristalle weit hinten
+        for (int i = 0; i < 9; i++)
+        {
+            float x = R(rnd, 0.05f, 1f) * w, y = R(rnd, 0.35f, 1.15f) * h, hh = R(rnd, 0.22f, 0.5f) * h;
+            SoftCrystal(g, new PointF(X(x), y), hh, hh * R(rnd, 0.2f, 0.28f), Ang(R(rnd, -35, 35)), Ice[i % Ice.Length], 12);
+        }
         // feine Lichtstrahlen
-        using (var rp = new Pen(Theme.A(Theme.Silver, 7), 1f))
-            for (int i = 0; i < 5; i++) g.DrawLine(rp, w * (0.62f + i * 0.08f), 0, w * (0.42f + i * 0.08f), h);
-        // Kristallgruppe unten rechts
-        if (w > 360 && h > 240)
+        using (var rp = new Pen(Theme.A(Theme.Silver, 8), 1f))
+            for (int i = 0; i < 7; i++) g.DrawLine(rp, X(w * (0.5f + i * 0.07f)), 0, X(w * (0.3f + i * 0.07f)), h);
+        Prism(g, new PointF(X(w * 0.7f), 0), new PointF(X(w * 0.46f), h), m * 0.05f, 10);
+
+        // 2) Youmu-Schatten (nur mit Bild): groß und angeschnitten, mittel in Kirschblüte, klein und silbern
+        if (YoumuArt.Has && w > 300 && h > 200)
         {
-            float bx = w - 64, by = h + 6;
-            Crystal(g, new PointF(bx, by), Math.Min(170, h * 0.3f), 34, -10, Theme.Cyan, 52);
-            Crystal(g, new PointF(bx + 34, by + 4), Math.Min(118, h * 0.22f), 26, 14, Theme.Silver, 44);
-            Crystal(g, new PointF(bx - 38, by + 8), Math.Min(96, h * 0.17f), 22, -32, Theme.Magenta, 40);
-            Crystal(g, new PointF(bx - 6, by + 10), Math.Min(64, h * 0.12f), 18, 30, Theme.Cyan, 36);
+            float big = Math.Min(h * 0.95f, w * 0.9f);
+            YoumuArt.Shadow(g, X(w * (0.82f - (style / 2 % 2) * 0.08f)), h + big * 0.1f, big, !mir, Theme.Cyan, 17);
+            YoumuArt.Shadow(g, X(w * 0.3f), h + h * 0.04f, h * 0.44f, mir, Theme.Magenta, 12);
+            YoumuArt.Shadow(g, X(w * 0.58f), h * 0.4f, h * 0.24f, !mir, Theme.Silver, 10);
+            if (w > 1000) YoumuArt.Shadow(g, X(w * 0.06f), h * 0.36f, h * 0.3f, !mir, Theme.Violet, 8);
         }
-        // Geister-Wisps und Funkeln (feste Positionen, damit nichts springt)
-        var rnd = new Random(7);
-        for (int i = 0; i < 18; i++)
+
+        // 3) Kristall-Cluster an den Rändern (unten, oben hängend, seitlich)
+        if (w > 300 && h > 200)
         {
-            var p = new PointF((float)(0.35 + rnd.NextDouble() * 0.65) * w, (float)rnd.NextDouble() * h);
-            Sparkle(g, p, 2.5f + (float)rnd.NextDouble() * 3.5f, i % 3 == 0 ? Theme.Magenta : i % 3 == 1 ? Theme.Cyan : Theme.Silver, 40 + rnd.Next(60));
+            float s = Math.Min(1.4f, h / 700f + 0.25f);
+            Cluster(g, new PointF(X(w - 70), h + 8), 190 * s, Ang(-8), 9, rnd, 60);
+            Cluster(g, new PointF(X(w * 0.38f), h + 10), 90 * s, Ang(6), 6, rnd, 40);
+            Cluster(g, new PointF(X(30), h + 10), 120 * s, Ang(22), 7, rnd, 44);
+            Cluster(g, new PointF(X(w + 6), h * 0.52f), 110 * s, Ang(-82), 7, rnd, 40);
+            // oben hängend nur rechts (links stehen Überschriften)
+            Cluster(g, new PointF(w * (0.86f - (style % 3) * 0.05f), -8), 85 * s, 190, 7, rnd, 42);
+            Cluster(g, new PointF(w * 0.64f, -8), 60 * s, 172, 5, rnd, 32);
+            Cluster(g, new PointF(X(-6), h * 0.78f), 80 * s, Ang(80), 5, rnd, 34);
         }
-        if (w > 500) { Wisp(g, new PointF(w * 0.82f, h * 0.58f), 6, Theme.Cyan, 70, 0.4f); Wisp(g, new PointF(w * 0.6f, h * 0.9f), 4.5f, Theme.Silver, 55, 2.2f); }
-        // ein paar ruhende Blütenblätter
-        for (int i = 0; i < 6; i++) Petal(g, new PointF((float)(0.4 + rnd.NextDouble() * 0.6) * w, (float)(0.2 + rnd.NextDouble() * 0.8) * h), 5 + i % 3 * 2, rnd.Next(360), 22 + i % 3 * 8);
+        // Kristall-Saum oben (kleine hängende Spitzen, links flacher wegen Überschriften) und unten
+        for (float x = 8; x < w; x += R(rnd, 18, 40))
+        {
+            float left = mir ? w - x : x;
+            float hh = left < w * 0.42f ? R(rnd, 5, 12) : R(rnd, 8, 26);
+            Crystal(g, new PointF(x, -2), hh, hh * R(rnd, 0.3f, 0.42f), 180 + R(rnd, -14, 14), Ice[rnd.Next(Ice.Length)], rnd.Next(24, 46));
+        }
+        for (float x = 4; x < w; x += R(rnd, 14, 34))
+        {
+            float hh = R(rnd, 6, 30);
+            Crystal(g, new PointF(x, h + 2), hh, hh * R(rnd, 0.3f, 0.42f), R(rnd, -18, 18), Ice[rnd.Next(Ice.Length)], rnd.Next(22, 44));
+        }
+
+        // 4) schwebende Splitter in mehreren Ebenen
+        int shards = (int)(26 + 34 * area);
+        for (int i = 0; i < shards; i++)
+        {
+            bool near = i % 4 == 0;
+            float hh = near ? R(rnd, 14, 30) : R(rnd, 6, 16);
+            var p = new PointF(R(rnd, 0, w), R(rnd, 0, h));
+            Crystal(g, p, hh, hh * R(rnd, 0.36f, 0.5f), R(rnd, 0, 360), Ice[rnd.Next(Ice.Length)], near ? rnd.Next(26, 48) : rnd.Next(14, 30));
+        }
+
+        // 5) Herbstblätter und Kirschblüten (ruhend)
+        int leaves = (int)(12 + 18 * area);
+        for (int i = 0; i < leaves; i++)
+            Leaf(g, new PointF(R(rnd, 0, w), R(rnd, 0, h)), R(rnd, 6, 13), R(rnd, 0, 360), Theme.Autumn[rnd.Next(Theme.Autumn.Length)], rnd.Next(38, 84));
+        for (int i = 0; i < 6 + (int)(8 * area); i++) Petal(g, new PointF(R(rnd, 0, w), R(rnd, 0, h)), 5 + i % 3 * 2, rnd.Next(360), 22 + i % 3 * 10);
+
+        // 6) Funkeln und Geister-Wisps
+        for (int i = 0; i < 18 + (int)(16 * area); i++)
+            Sparkle(g, new PointF(R(rnd, 0, w), R(rnd, 0, h)), R(rnd, 1.8f, 5.5f), i % 3 == 0 ? Theme.Magenta : i % 3 == 1 ? Theme.Cyan : Theme.Silver, rnd.Next(40, 110));
+        if (w > 500)
+        {
+            Wisp(g, new PointF(X(w * 0.82f), h * 0.58f), 6, Theme.Cyan, 70, 0.4f);
+            Wisp(g, new PointF(X(w * 0.6f), h * 0.9f), 4.5f, Theme.Silver, 55, 2.2f);
+            Wisp(g, new PointF(X(w * 0.94f), h * 0.22f), 4f, Theme.Magenta, 50, 1.3f);
+        }
+    }
+
+    /// Seitenleiste: hängende Kristalle oben, Kristallnaht am rechten Rand, Cluster unten, Schatten hinter dem Menü.
+    static void PaintSide(Graphics g, int w, int h)
+    {
+        Theme.Hq(g);
+        var rnd = new Random(99);
+        var full = new Rectangle(0, 0, w, h);
+        using (var lg = new LinearGradientBrush(full, Theme.Mix(Theme.Bg, Theme.Surface, 0.35), Theme.Bg, 90f)) g.FillRectangle(lg, full);
+        Glow(g, new PointF(w, 0), 180, Theme.Cyan, 22);
+        Glow(g, new PointF(0, h * 0.55f), 160, Theme.Magenta, 10);
+        Glow(g, new PointF(w * 0.6f, h), 200, Theme.LeafOrange, 8);
+        for (int i = 0; i < 4; i++) SoftCrystal(g, new PointF(R(rnd, 0, w), R(rnd, h * 0.2f, h)), R(rnd, 90, 200), R(rnd, 26, 46), R(rnd, -30, 30), Ice[i % 4], 10);
+        if (YoumuArt.Has) YoumuArt.Shadow(g, w * 0.62f, h * 0.6f, Math.Min(h * 0.5f, 420), true, Theme.Cyan, 11);
+        for (float x = 10; x < w; x += R(rnd, 14, 30))
+        {
+            float hh = x > w * 0.55f ? R(rnd, 10, 30) : R(rnd, 4, 10);
+            Crystal(g, new PointF(x, -2), hh, hh * 0.38f, 180 + R(rnd, -12, 12), Ice[rnd.Next(Ice.Length)], rnd.Next(30, 56));
+        }
+        for (float y = 30; y < h; y += R(rnd, 26, 60))
+        {
+            float hh = R(rnd, 6, 18);
+            Crystal(g, new PointF(w + 1, y), hh, hh * 0.4f, -90 + R(rnd, -20, 20), Ice[rnd.Next(Ice.Length)], rnd.Next(26, 50));
+        }
+        Cluster(g, new PointF(w - 14, h + 6), 110, -14, 7, rnd, 54);
+        for (int i = 0; i < 26; i++) Crystal(g, new PointF(R(rnd, 0, w), R(rnd, 0, h)), R(rnd, 5, 14), R(rnd, 2.5f, 5), R(rnd, 0, 360), Ice[rnd.Next(Ice.Length)], rnd.Next(18, 40));
+        for (int i = 0; i < 9; i++) Leaf(g, new PointF(R(rnd, 0, w), R(rnd, 0, h)), R(rnd, 5, 10), R(rnd, 0, 360), Theme.Autumn[rnd.Next(Theme.Autumn.Length)], rnd.Next(34, 70));
+        for (int i = 0; i < 14; i++) Sparkle(g, new PointF(R(rnd, 0, w), R(rnd, 0, h)), R(rnd, 1.5f, 4), i % 2 == 0 ? Theme.Cyan : Theme.Magenta, rnd.Next(40, 110));
+    }
+
+    /// Kristall-Gruppe: mehrere Prismen fächern aus einem Punkt (dir = Richtung der Spitzen, 0 = oben).
+    public static void Cluster(Graphics g, PointF b, float size, float dir, int n, Random rnd, int alpha)
+    {
+        Glow(g, b, size * 0.7f, Theme.Cyan, alpha / 4);
+        var list = new List<(float H, float A, float Dx, Color C)>();
+        for (int i = 0; i < n; i++)
+        {
+            float k = n == 1 ? 0 : i / (n - 1f) - 0.5f;
+            float hh = size * (1f - Math.Abs(k) * 1.1f) * R(rnd, 0.7f, 1.05f);
+            list.Add((Math.Max(size * 0.18f, hh), dir + k * 80 + R(rnd, -8, 8), k * size * 0.32f, Ice[rnd.Next(Ice.Length)]));
+        }
+        var rad = dir * Math.PI / 180;
+        float cx = (float)Math.Cos(rad), cy = (float)Math.Sin(rad); // quer zur Richtung
+        foreach (var c in list.OrderByDescending(x => x.H))
+            Crystal(g, new PointF(b.X + cx * c.Dx, b.Y + cy * c.Dx), c.H, c.H * R(rnd, 0.24f, 0.32f), c.A, c.C, alpha);
+    }
+
+    /// Unscharfer Kristall (Tiefe): mehrfach leicht versetzt und sehr transparent.
+    public static void SoftCrystal(Graphics g, PointF p, float h, float w, float angle, Color c, int alpha)
+    {
+        foreach (var (dx, dy) in new[] { (0f, 0f), (-3f, 0f), (3f, 0f), (0f, -3f), (0f, 3f) })
+            Crystal(g, new PointF(p.X + dx, p.Y + dy), h, w, angle, c, Math.Max(2, alpha / 2), false);
+    }
+
+    /// Lichtbrechung: schmaler Regenbogenstreifen (Jade → Kirschblüte → Gold).
+    public static void Prism(Graphics g, PointF a, PointF b, float width, int alpha)
+    {
+        float dx = b.X - a.X, dy = b.Y - a.Y, len = Math.Max(1, (float)Math.Sqrt(dx * dx + dy * dy));
+        float nx = -dy / len * width, ny = dx / len * width; // quer zum Strahl
+        using var pen = new Pen(Color.White, width * 2);
+        using var br = new LinearGradientBrush(new PointF(a.X - nx, a.Y - ny), new PointF(a.X + nx, a.Y + ny), Color.White, Color.White)
+        {
+            InterpolationColors = new ColorBlend { Colors = new[] { Theme.A(Theme.Cyan, 0), Theme.A(Theme.Cyan, alpha), Theme.A(Theme.Magenta, alpha), Theme.A(Theme.Amber, alpha), Theme.A(Theme.Amber, 0) }, Positions = new[] { 0f, 0.3f, 0.55f, 0.8f, 1f } }
+        };
+        pen.Brush = br; g.DrawLine(pen, a, b);
+    }
+
+    /// Herbstblatt (eigene Form): fünf spitze Lappen mit feinen Zähnchen, Stiel und hellen Adern.
+    public static void Leaf(Graphics g, PointF c, float s, float rot, Color col, int alpha)
+    {
+        var st = g.Save();
+        g.TranslateTransform(c.X, c.Y); g.RotateTransform(rot);
+        var pts = LeafShape(s);
+        using (var fb = new LinearGradientBrush(new RectangleF(-s, -s, s * 2, s * 2), Theme.A(col, alpha), Theme.A(Theme.Mix(col, Theme.Amber, 0.45), alpha), 60f)) g.FillPolygon(fb, pts);
+        using (var ep = new Pen(Theme.A(Theme.Mix(col, Color.Black, 0.3), Math.Min(255, alpha + 20)), 0.7f)) g.DrawPolygon(ep, pts);
+        using (var vp = new Pen(Theme.A(Theme.Mix(col, Color.White, 0.5), alpha * 2 / 3), Math.Max(0.6f, s / 12)))
+        {
+            g.DrawLine(vp, 0, s * 0.62f, 0, -s * 0.82f);
+            foreach (var a in LobeA.Where(a => a != 0)) { var r = a * Math.PI / 180; g.DrawLine(vp, 0, s * 0.12f, (float)Math.Sin(r) * s * 0.66f, -(float)Math.Cos(r) * s * 0.66f + s * 0.05f); }
+        }
+        g.Restore(st);
+    }
+
+    static readonly float[] LobeA = { -108, -56, 0, 56, 108 }, LobeL = { 0.6f, 0.86f, 1f, 0.86f, 0.6f };
+    static readonly Dictionary<int, PointF[]> leafCache = new();
+    static PointF[] LeafShape(float s)
+    {
+        int key = (int)Math.Round(s * 4);
+        if (leafCache.TryGetValue(key, out var p)) return p;
+        var pts = new List<PointF>();
+        for (int i = 0; i <= 90; i++)
+        {
+            float a = -150 + 300f * i / 90, r = 0.36f;
+            for (int k = 0; k < 5; k++) { float t = Math.Max(0, 1 - Math.Abs(a - LobeA[k]) / 26f); r = Math.Max(r, 0.36f + (LobeL[k] - 0.36f) * t); }
+            if (r > 0.42f) r += 0.05f * (float)Math.Abs(Math.Sin(a * Math.PI / 180 * 11));
+            var rad = a * Math.PI / 180;
+            pts.Add(new PointF((float)Math.Sin(rad) * r * s, -(float)Math.Cos(rad) * r * s + s * 0.1f));
+        }
+        pts.Add(new PointF(s * 0.03f, s * 0.62f)); pts.Add(new PointF(-s * 0.03f, s * 0.62f)); // Stiel
+        p = pts.ToArray();
+        if (leafCache.Count < 400) leafCache[key] = p;
+        return p;
+    }
+
+    /// Fallende Herbstblätter (animiert, für kleine Flächen wie den Maskottchen-Bereich).
+    public static void FallingLeaves(Graphics g, RectangleF area, float time, int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            float seed = i * 61.7f + 13;
+            float fx = (float)(Math.Sin(seed * 1.3) * 0.5 + 0.5), speed = 5f + (i % 3) * 2.5f;
+            float y = area.Y + ((seed * 17 + time * speed * 10) % (area.Height + 50)) - 25;
+            float x = area.X + fx * area.Width + (float)Math.Sin(time * 0.9 + i * 1.7) * 16;
+            float rot = (float)Math.Sin(time * 1.4 + i) * 50 + i * 70;
+            Leaf(g, new PointF(x, y), 6 + (i % 3) * 2, rot, Theme.Autumn[i % Theme.Autumn.Length], 90 + (i % 3) * 30);
+        }
     }
 
     public static void Glow(Graphics g, PointF c, float r, Color col, int alpha)
@@ -226,7 +428,7 @@ static class Deco
     }
 
     /// Kristall-Splitter: sechseckiges Prisma mit Spitze, Facetten-Kanten und Lichtkante.
-    public static void Crystal(Graphics g, PointF basePt, float h, float w, float angle, Color c, int alpha)
+    public static void Crystal(Graphics g, PointF basePt, float h, float w, float angle, Color c, int alpha, bool facets = true)
     {
         var st = g.Save();
         g.TranslateTransform(basePt.X, basePt.Y); g.RotateTransform(angle);
@@ -234,7 +436,16 @@ static class Deco
         using (var lg = new LinearGradientBrush(new RectangleF(-w / 2, -h, w, h), Theme.A(c, alpha), Theme.A(c, alpha / 5), 90f)) g.FillPolygon(lg, pts);
         using (var hl = new SolidBrush(Theme.A(Color.White, alpha / 3))) g.FillPolygon(hl, new[] { pts[0], pts[1], new PointF(w * 0.08f, -h * 0.5f), new PointF(0, -h * 0.72f) });
         using (var pen = new Pen(Theme.A(Theme.Mix(c, Color.White, 0.4), Math.Min(255, alpha * 2)), 1f)) g.DrawPolygon(pen, pts);
-        using (var fp = new Pen(Theme.A(Color.White, Math.Min(255, alpha + 10)), 0.8f)) { g.DrawLine(fp, 0, -h, 0, 0); g.DrawLine(fp, w / 2, -h * 0.74f, 0, -h * 0.6f); g.DrawLine(fp, -w / 2, -h * 0.74f, 0, -h * 0.6f); }
+        if (facets && h > 12)
+        {
+            // Lichtbrechung auf der rechten Facette: Jade → Kirschblüte → Gold
+            var face = new[] { pts[1], pts[2], new PointF(w * 0.18f, -h * 0.08f), new PointF(w * 0.18f, -h * 0.68f) };
+            using (var pb = new LinearGradientBrush(new RectangleF(-1, -h, w / 2 + 2, h), Color.White, Color.White, 90f)
+            { InterpolationColors = new ColorBlend { Colors = new[] { Theme.A(Theme.Cyan, alpha / 3), Theme.A(Theme.Magenta, alpha / 3), Theme.A(Theme.Amber, alpha / 4) }, Positions = new[] { 0f, 0.55f, 1f } } })
+                g.FillPolygon(pb, face);
+            using var fp = new Pen(Theme.A(Color.White, Math.Min(255, alpha + 10)), 0.8f);
+            g.DrawLine(fp, 0, -h, 0, 0); g.DrawLine(fp, w / 2, -h * 0.74f, 0, -h * 0.6f); g.DrawLine(fp, -w / 2, -h * 0.74f, 0, -h * 0.6f);
+        }
         g.Restore(st);
     }
 
@@ -321,6 +532,7 @@ static class Deco
 /// Panel mit Kristall-Hintergrund (Seiten und Kopfleisten); Kinder malen den passenden Ausschnitt dahinter.
 class BackdropPanel : Panel, Deco.IBackdrop
 {
+    public int Style { get; set; }
     public BackdropPanel() { DoubleBuffered = true; BackColor = Theme.Bg; SetStyle(ControlStyles.ResizeRedraw, true); }
     protected override void OnPaintBackground(PaintEventArgs e) => Deco.Backdrop(e.Graphics, this);
 }

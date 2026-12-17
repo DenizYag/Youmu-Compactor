@@ -117,3 +117,13 @@ Die Analyse lief über App (`app/*.cs`) und Engine (`engine/*.ps1`), mit zwei Su
 - [x] **Hintergrund durchgehend** auch auf Aufgaben, Sensoren und Rückgängig (Kopfleisten, Lücken und Karten zeigen den passenden Ausschnitt statt einer Fläche in Grundfarbe).
 - [x] **Programm-Icon und Logo** zeigen das Chibi-Gesicht (Ausschnitt aus `youmu.png`). Ohne Bild bleibt das bisherige Kristall-Icon.
 - [x] **Ohne `youmu.png`:** Alle Stellen zeigen Kristall-Deko statt der Figur, die App läuft unverändert.
+- [x] **Kristall-Theme ausgebaut** (`Deco.Paint`/`PaintSide` in `app/Youmu.cs`):
+  - Mehrere Ebenen: große unscharfe Tiefen-Kristalle (`SoftCrystal`), Cluster an allen Rändern (`Cluster`), hängender Kristallsaum oben, wachsender Saum unten, viele schwebende Splitter.
+  - Facetten mit Lichtbrechung (Jade → Kirschblüte → Gold) und Prisma-Strahl.
+  - Glaskarten (`Theme.Glass`) mit Facetten-Bändern und kleinen Kristallen an der Ecke; Buttons mit Glanz und Facettenkante.
+  - Seitenleiste mit eigenem Hintergrund (`IBackdrop.Style = SideStyle`), Dialoge mit Kristallsaum.
+  - Jede Seite hat eine eigene Variante (`Style` 0–5: gespiegelt bzw. verschoben). Gecacht je Größe und Variante (max. 10 Bilder).
+- [x] **Herbstblätter:** eigene Ahornform (`Deco.Leaf`, fünf Lappen mit Zähnchen und Adern) in Rot, Orange, Gold und Weinrot; ruhend im Hintergrund, fallend im Maskottchen-Bereich (`FallingLeaves`, Timer pausiert, wenn unsichtbar).
+- [x] **Mehr Youmu-Schatten:** `YoumuArt.Shadow` zeichnet eingefärbte Silhouetten aus dem Bild (mit Schimmer und leichtem Kirschblüten-Versatz). Je Seite 3–4 Stück (groß und angeschnitten, mittel, klein, gespiegelt), dazu in der Seitenleiste und in den Dialogen. Karten bleiben fast deckend, Text bleibt lesbar.
+- [x] **Kürzere Kommentare:** Youmu meldet nur den Stand. Scan läuft → „Prüfe gerade Laufwerke … 40 %“ (live über den Status-Timer), Übersicht → „Note 90 – top! 19 Sachen kann ich erledigen.“, nach dem Fix → ein Satz mit dem Ergebnis. Tipps gekürzt.
+- [x] Demo-Schalter `--demo-dialog` zeigt den Fertig-Dialog (für Screenshots).

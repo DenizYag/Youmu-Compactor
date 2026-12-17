@@ -12,8 +12,9 @@ abstract class PaintedControl : Control
 }
 
 /// Seitenleiste mit Bereichen.
-class NavBar : PaintedControl
+class NavBar : PaintedControl, Deco.IBackdrop
 {
+    public int Style => Deco.SideStyle;
     public record Item(string Key, string Glyph, string Text);
     public readonly List<Item> Items = new();
     public string Selected { get; set; }
@@ -41,8 +42,7 @@ class NavBar : PaintedControl
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        var g = e.Graphics; Theme.Hq(g); g.Clear(Theme.Bg);
-        Deco.Glow(g, new PointF(Width, 0), 140, Theme.Cyan, 18);
+        var g = e.Graphics; Theme.Hq(g); Deco.Backdrop(g, this);
         using var gf = Theme.Icon(13f);
         using var tf = Theme.Ui(10f);
         using var tfb = Theme.Ui(10f, FontStyle.Bold);
@@ -54,13 +54,14 @@ class NavBar : PaintedControl
             if (sel || i == hover)
             {
                 using var p = Theme.Round(r, 10);
+                using (var gb = new SolidBrush(Theme.A(Theme.Bg, 150))) g.FillPath(gb, p);
                 using var b = new LinearGradientBrush(r, Theme.A(Theme.Cyan, sel ? 34 : 14), Theme.A(Theme.Magenta, sel ? 14 : 4), 0f);
                 g.FillPath(b, p);
                 if (sel) Theme.GlowLine(g, new PointF(r.X + 1, r.Y + 10), new PointF(r.X + 1, r.Bottom - 10), Theme.Cyan, 2.5f);
             }
             var col = sel ? Theme.Cyan : i == hover ? Theme.Text : Theme.Mute;
             Txt.Draw(g, it.Glyph, gf, new Rectangle((int)r.X + 14, (int)r.Y, 28, (int)r.Height), col, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
-            if (sel) Theme.GlowText(g, it.Text, tfb, Theme.Cyan, new PointF(r.X + 52, r.Y + r.Height / 2 - 9), 4);
+            if (sel) { Theme.GlowText(g, it.Text, tfb, Theme.Cyan, new PointF(r.X + 52, r.Y + r.Height / 2 - 9), 4); Deco.Crystal(g, new PointF(r.Right - 12, r.Bottom - 6), 14, 6, 18, Theme.Cyan, 150); Deco.Crystal(g, new PointF(r.Right - 18, r.Bottom - 5), 9, 4.5f, -16, Theme.Magenta, 130); }
             else Txt.Draw(g, it.Text, tf, new Rectangle((int)r.X + 52, (int)r.Y, (int)r.Width - 60, (int)r.Height), col, TextFormatFlags.VerticalCenter);
             if (Badges.TryGetValue(it.Key, out var badge) && !string.IsNullOrEmpty(badge))
             {
@@ -171,12 +172,10 @@ class OverviewView : PaintedControl, Deco.IBackdrop
         if (Score < 0)
         {
             EmptyState.Scene(g, new Rectangle((int)x0, 0, (int)w, Height), "WILLKOMMEN",
-                "Hi, ich bin Youmu! Klick links auf »Vollständiger Scan« – ich schau mir Hardware, Sensoren, Laufwerke, Treiber, Windows und BIOS an und sag dir in einfachen Worten, was zu tun ist. Ändern tu ich erst, wenn du es bestätigst.", Mascot.Mood.Happy);
+                "Hi, ich bin Youmu! Starte links den Scan – ich bewerte deinen PC und ändere erst etwas, wenn du zustimmst.", Mascot.Mood.Happy);
             return;
         }
-        // Geister-Schimmer: blasse Silhouette der Figur im Hintergrund (Bild des Nutzers, eingefärbt)
-        if (YoumuArt.Figure(Math.Min(300, Height / 2), true, Theme.A(Theme.Cyan, 16), true) is { } ghost)
-            g.DrawImageUnscaled(ghost, Width - ghost.Width - 150, Height - ghost.Height + 20);
+        // Youmu-Schatten liegen im gecachten Seitenhintergrund (Deco.Paint)
         // Einfache Zusammenfassung: was gefunden wurde, in Worten statt Schweregraden
         int tiles = Summary.Count;
         float tw = tiles > 0 ? (w - 14 * (tiles - 1)) / tiles : w;

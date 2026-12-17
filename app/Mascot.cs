@@ -15,15 +15,13 @@ class Mascot : PaintedControl
 
     static readonly string[] Tips =
     {
-        "Klick auf eine Aufgabe – dann klappt sie auf und ich erklär sie dir genauer.",
-        "Alles, was ich ändere, kannst du unter »Rückgängig« zurückholen.",
-        "Spiele, die du oft spielst, gehören auf die SSD. Alte Spiele dürfen auf die HDD.",
+        "Aufgabe anklicken = Details.",
+        "Alles lässt sich unter »Rückgängig« zurückholen.",
+        "Oft gespielte Spiele gehören auf die SSD.",
         "Ein Neustart pro Woche hält Windows frisch.",
-        "Staub = heiße CPU. Einmal im Jahr den PC vorsichtig auspusten!",
-        "Unter »Sensoren« siehst du live, wie warm dein PC ist.",
-        "Was du behalten willst, markierst du mit »Behalten« – dann frag ich nicht mehr.",
-        "C: sollte nur Windows und Programme tragen. Fotos & Downloads ziehen um.",
-        "Bei BIOS-Aufgaben kann ich den PC direkt ins BIOS neu starten – Knopf in der Aufgabe.",
+        "Staub = heiße CPU. Ab und zu auspusten!",
+        "»Behalten« markieren = ich frag nicht mehr.",
+        "BIOS-Aufgaben: Ich kann direkt ins BIOS neu starten.",
     };
 
     public Mascot()
@@ -54,8 +52,9 @@ class Mascot : PaintedControl
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        var g = e.Graphics; Theme.Hq(g); g.Clear(BackColor);
-        Theme.Petals(g, new RectangleF(0, 0, Width, Height), t, 7);
+        var g = e.Graphics; Theme.Hq(g); Deco.Backdrop(g, this);
+        Theme.Petals(g, new RectangleF(0, 0, Width, Height), t, 6);
+        Deco.FallingLeaves(g, new RectangleF(0, 0, Width, Height), t, 6);
         // Figur passt sich der verfügbaren Höhe an (kleines Fenster: kleiner bzw. nur Sprechblase)
         int figH = !YoumuArt.Has ? 0 : Height >= 340 ? 200 : Height >= 250 ? 130 : 0;
         var fig = figH > 0 ? YoumuArt.Figure(figH - 14, false, Theme.Cyan) : null;

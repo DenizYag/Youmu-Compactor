@@ -15,6 +15,7 @@ class ScanStep
 /// Scan-Ansicht: Kopf mit Prozent/Restzeit, darunter abhakbare Checkliste in Gruppen-Karten.
 class ScanView : Control, Deco.IBackdrop
 {
+    public int Style => 2;
     public List<ScanStep> Steps = new();
     public bool Running;
     public DateTime Start;
@@ -138,7 +139,7 @@ class ScanView : Control, Deco.IBackdrop
         live.Clear();
         if (Steps.Count == 0)
         {
-            EmptyState.Scene(g, ClientRectangle, "KEIN SCAN AKTIV", "Starte auf der Übersicht einen Scan – dann siehst du hier live, was ich gerade prüfe. Dauert nur ein paar Minuten.", Mascot.Mood.Normal);
+            EmptyState.Scene(g, ClientRectangle, "KEIN SCAN AKTIV", "Starte auf der Übersicht einen Scan – hier siehst du dann live, was ich prüfe.", Mascot.Mood.Normal);
             return;
         }
         var cards = Cards();
@@ -204,12 +205,12 @@ class ScanView : Control, Deco.IBackdrop
 
     static readonly Dictionary<string, string> GroupLine = new()
     {
-        ["Hardware"] = "Ich klopfe die Hardware ab – Prozessor, Sensoren, Arbeitsspeicher, Laufwerke und BIOS.",
-        ["Laufwerke"] = "Jetzt vermesse ich deine Laufwerke. Alle gleichzeitig – das geht schneller als früher!",
-        ["System"] = "Ich suche Datenmüll, Autostart-Ballast und unnötige Dienste.",
-        ["Sicherheit"] = "Virenschutz, Firewall, Netzwerk – ist alles gut abgesichert?",
-        ["Software"] = "Ich prüfe Programme, Treiber und Updates.",
-        ["Stabilität"] = "Zum Schluss: Systemdateien und Gaming-Einstellungen.",
+        ["Hardware"] = "Prüfe gerade die Hardware",
+        ["Laufwerke"] = "Prüfe gerade Laufwerke",
+        ["System"] = "Suche gerade Datenmüll",
+        ["Sicherheit"] = "Prüfe gerade den Schutz",
+        ["Software"] = "Prüfe gerade Programme & Treiber",
+        ["Stabilität"] = "Prüfe gerade Systemdateien",
     };
 
     string Comment(ScanStep cur)
@@ -218,13 +219,17 @@ class ScanView : Control, Deco.IBackdrop
         {
             int err = Steps.Count(s => s.State == 3);
             return Mode == "scan"
-                ? (err == 0 ? $"Fertig! {Steps.Count} Prüfungen in {Theme.Dur(Steps.Sum(s => s.ElapsedMs) / 1000)}." : $"Fertig – bei {err} Prüfung(en) hat es gehakt. Details im Protokoll.")
-                : (err == 0 ? "Alles erledigt!" : $"Erledigt – {err} Schritt(e) mit Fehler.");
+                ? (err == 0 ? $"Fertig – {Steps.Count} Prüfungen in {Theme.Dur(Steps.Sum(s => s.ElapsedMs) / 1000)}." : $"Fertig, {err} mit Fehler (siehe Protokoll).")
+                : (err == 0 ? "Alles erledigt!" : $"Erledigt, {err} mit Fehler.");
         }
-        if (cur == null) return Mode == "scan" ? "Gleich geht's los …" : "Ich lege los …";
-        if (Mode != "scan") return $"Ich erledige gerade: {cur.Group} › {cur.Name}";
-        return GroupLine.TryGetValue(cur.Group, out var l) ? l : $"Ich prüfe gerade: {cur.Name}";
+        int pct = (int)Math.Round(Estimate().Pct * 100);
+        if (cur == null) return Mode == "scan" ? $"Gleich geht's los … {pct} %" : $"Lege los … {pct} %";
+        if (Mode != "scan") return $"Erledige: {cur.Group} … {pct} %";
+        return $"{(GroupLine.TryGetValue(cur.Group, out var l) ? l : "Prüfe gerade " + cur.Name)} … {pct} %";
     }
+
+    /// Kurzer Status für Youmus Sprechblase in der Seitenleiste.
+    public string Status() => Comment(Steps.FirstOrDefault(s => s.State == 1));
 
     void DrawCard(Graphics g, string grp, RectangleF r, List<int> idx)
     {

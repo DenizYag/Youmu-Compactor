@@ -26,10 +26,10 @@ public partial class MainForm : Form
     readonly Panel host = new() { Dock = DockStyle.Fill, BackColor = Theme.Bg };
     readonly OverviewView overview = new() { Dock = DockStyle.Fill };
     readonly ScanView scanView = new() { Dock = DockStyle.Fill };
-    readonly BackdropPanel resultsPage = new() { Dock = DockStyle.Fill, Padding = new Padding(28, 22, 28, 20) };
-    readonly BackdropPanel sensorsPage = new() { Dock = DockStyle.Fill, Padding = new Padding(28, 22, 28, 20) };
-    readonly BackdropPanel undoPage = new() { Dock = DockStyle.Fill, Padding = new Padding(28, 22, 28, 20) };
-    readonly Panel logPage = new() { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(28, 22, 28, 20) };
+    readonly BackdropPanel resultsPage = new() { Style = 1, Dock = DockStyle.Fill, Padding = new Padding(28, 22, 28, 20) };
+    readonly BackdropPanel sensorsPage = new() { Style = 3, Dock = DockStyle.Fill, Padding = new Padding(28, 22, 28, 20) };
+    readonly BackdropPanel undoPage = new() { Style = 4, Dock = DockStyle.Fill, Padding = new Padding(28, 22, 28, 20) };
+    readonly BackdropPanel logPage = new() { Style = 5, Dock = DockStyle.Fill, Padding = new Padding(28, 22, 28, 20) };
     readonly Dictionary<string, Control> pages = new();
     readonly Toast toast = new();
     readonly System.Windows.Forms.Timer statusTimer = new() { Interval = 300 };
@@ -38,7 +38,7 @@ public partial class MainForm : Form
     readonly ListView lvUndo = new();
     readonly TextBox txtLog = new();
     readonly NeonButton btnUndo = new("Rückgängig machen", true) { Width = 220, Glyph = "\uE7A7" };
-    readonly EmptyState undoEmpty = new() { Title = "NOCH NICHTS ZURÜCKZUNEHMEN", Body = "Hier landet alles, was ich an deinem PC ändere – jeweils mit einem Klick zurücknehmbar. Bisher hab ich noch nichts verändert.", Mood = Mascot.Mood.Happy, Visible = false };
+    readonly EmptyState undoEmpty = new() { Title = "NOCH NICHTS ZURÜCKZUNEHMEN", Body = "Noch nichts geändert. Was ich ändere, landet hier – ein Klick und es ist zurück.", Mood = Mascot.Mood.Happy, Visible = false };
     string page = "overview";
     readonly TaskList taskList = new() { Dock = DockStyle.Fill };
     readonly BackdropPanel resHead = new() { Dock = DockStyle.Top, Height = 64 };
@@ -132,6 +132,7 @@ public partial class MainForm : Form
         var dk = Array.IndexOf(Environment.GetCommandLineArgs(), "--demo-key");
         if (dk > 0) Shown += (_, _) => { var pre = Environment.GetCommandLineArgs()[dk + 1]; var hit = tasks.Where(x => x.Key.StartsWith(pre)).ToList(); foreach (var x in hit) x.Expanded = true; if (hit.Count > 0) taskList.ScrollTo(hit[0]); };
         if (Environment.GetCommandLineArgs().Contains("--demo-confirm")) Shown += (_, _) => BeginInvoke(StartFix);
+        if (Environment.GetCommandLineArgs().Contains("--demo-dialog")) Shown += (_, _) => BeginInvoke(() => NeonDialog.Ask(this, "Fertig", "19 erledigt.\n\nJetzt neu scannen, um den neuen Stand zu sehen?", "Neu scannen", "Später", Theme.Lime, Mascot.Mood.Happy));
         var ai = Array.IndexOf(Environment.GetCommandLineArgs(), "--page");
         if (ai > 0 && ai + 1 < Environment.GetCommandLineArgs().Length && pages.ContainsKey(Environment.GetCommandLineArgs()[ai + 1])) Shown += (_, _) => ShowPage(Environment.GetCommandLineArgs()[ai + 1]);
     }
@@ -259,6 +260,7 @@ public partial class MainForm : Form
         title.Status = steps ? $"{ModeName(engineMode).ToUpperInvariant()}  {(int)(pct * 100)}%  ·  ~{Theme.Dur(remain)}" : $"{ModeName(engineMode).ToUpperInvariant()} …";
         title.Progress = steps ? pct : -1;
         nav.Badges["scan"] = steps ? $"{(int)(pct * 100)}%" : "…";
+        YoumuLive();
         title.Invalidate(); nav.Invalidate();
     }
 
@@ -268,11 +270,11 @@ public partial class MainForm : Form
         fixResults.Clear();
         scanView.Mode = "scan"; scanView.Steps.Clear(); scanView.Invalidate();
         ShowPage("scan");
-        youmu.Say("Vollständiger Scan: Hardware, Sensoren, Laufwerke, Treiber, Windows und BIOS. Lass den PC ruhig an, das dauert nur ein paar Minuten.", Mascot.Mood.Busy);
+        youmu.Say("Scan startet … ich sag Bescheid.", Mascot.Mood.Busy);
         RunEngine("scan", ok =>
         {
             if (ok && LoadReport()) { ShowPage("overview"); toast.Show($"Scan fertig  ·  Note {overall}", Theme.ScoreColor(overall)); YoumuAfterScan(); }
-            else { toast.Show("Scan fehlgeschlagen – siehe Protokoll", Theme.Red); youmu.Say("Oh nein, der Scan ist abgebrochen. Im Protokoll steht, woran es lag.", Mascot.Mood.Worried); ShowPage("log"); }
+            else { toast.Show("Scan fehlgeschlagen – siehe Protokoll", Theme.Red); youmu.Say("Scan abgebrochen – Grund steht im Protokoll.", Mascot.Mood.Worried); ShowPage("log"); }
         });
     }
 
@@ -294,13 +296,13 @@ public partial class MainForm : Form
         scanView.Mode = "fix";
         scanView.Begin(steps.Select(x => x.Label).ToArray());
         ShowPage("scan");
-        youmu.Say($"Los geht's! Ich erledige {chosen.Count} Aufgaben. Spiele bitte solange zu lassen.", Mascot.Mood.Busy);
+        youmu.Say($"Erledige {chosen.Count} Aufgaben …", Mascot.Mood.Busy);
         RunEngine("fix", complete =>
         {
             LoadFixResults();
             int ok = fixResults.Values.Count(r => r.Ok), bad = fixResults.Count - ok;
             if (!complete) bad = Math.Max(1, bad);
-            youmu.Say(bad == 0 ? $"Fertig! {ok} Dinge erledigt. Dein PC ist jetzt ein ganzes Stück aufgeräumter." : $"{ok} erledigt, bei {bad} hat es gehakt. Klick die Aufgabe an – da steht, woran es lag.", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
+            youmu.Say(bad == 0 ? $"Fertig – {ok} erledigt!" : $"{ok} erledigt, {bad} mit Fehler (Details in der Aufgabe).", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
             RefreshTaskStatus(); BuildTasks();
             var msg = (complete ? "" : "Der Vorgang wurde vorzeitig beendet – Details im Protokoll.\n\n") + $"{ok} erledigt" + (bad > 0 ? $", {bad} mit Fehler (steht bei der Aufgabe)" : "") + ".\n\nJetzt neu scannen, um den neuen Stand zu sehen?";
             if (NeonDialog.Ask(this, "Fertig", msg, "Neu scannen", "Später", bad > 0 ? Theme.Amber : Theme.Lime, bad > 0 ? Mascot.Mood.Worried : Mascot.Mood.Happy)) StartScan();

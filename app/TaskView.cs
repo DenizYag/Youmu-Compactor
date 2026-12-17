@@ -322,6 +322,14 @@ class FixConfirm : Form
         head.Paint += (_, e) =>
         {
             var g = e.Graphics; Theme.Hq(g);
+            // Deko hinter dem Kopf: Youmu-Schatten, hängende Kristalle, Herbstlaub (originale Formen)
+            Deco.Glow(g, new PointF(head.Width * 0.5f, 0), 220, Theme.Magenta, 14);
+            YoumuArt.Shadow(g, head.Width * 0.47f, head.Height + 90, 250, false, Theme.Magenta, 16);
+            YoumuArt.Shadow(g, head.Width * 0.58f, head.Height + 40, 150, true, Theme.Cyan, 12);
+            var rnd = new Random(11);
+            for (float x = head.Width * 0.36f; x < head.Width - 470; x += 12 + rnd.Next(14)) { float hh = 6 + rnd.Next(20); Deco.Crystal(g, new PointF(x, -2), hh, hh * 0.4f, 180 + rnd.Next(-12, 12), rnd.Next(3) == 0 ? Theme.Magenta : Theme.Cyan, 60 + rnd.Next(50)); }
+            for (int i = 0; i < 5; i++) Deco.Leaf(g, new PointF(head.Width * 0.34f + rnd.Next(Math.Max(1, head.Width / 4)), 20 + rnd.Next(70)), 6 + rnd.Next(4), rnd.Next(360), Theme.Autumn[i % Theme.Autumn.Length], 110 + rnd.Next(60));
+            for (int i = 0; i < 5; i++) Deco.Sparkle(g, new PointF(head.Width * 0.32f + rnd.Next(Math.Max(1, head.Width / 3)), 10 + rnd.Next(90)), 1.6f + rnd.Next(3), i % 2 == 0 ? Theme.Cyan : Theme.Magenta, 140);
             using var tf = Theme.Display(15f);
             Theme.GlowText(g, "DAS WIRD ERLEDIGT", tf, Theme.Cyan, new PointF(0, 8), 5);
             // Youmu-Avatar rechts mit kurzer Sprechblase
@@ -329,7 +337,7 @@ class FixConfirm : Form
             YoumuArt.Avatar(g, av, Theme.Cyan);
             Deco.Sparkle(g, new PointF(av.X - 6, av.Y + 10), 3.2f, Theme.Magenta, 200);
             var br = new RectangleF(head.Width - 92 - 18 - 330, 10, 330, 70);
-            if (br.X > 300) Deco.Bubble(g, br, "Ich hab alles vorbereitet. Haken weg = bleibt, wie es ist.", Theme.Cyan, 'R');
+            if (br.X > 300) Deco.Bubble(g, br, "Alles vorbereitet. Haken weg = bleibt, wie es ist.", Theme.Cyan, 'R');
             using var sf = Theme.Ui(9.5f);
             Txt.Draw(g, "Klick auf eine Zeile zeigt die einzelnen Punkte.", sf, new Rectangle(2, 50, (int)Math.Max(200, br.X - 20), 40), Theme.Mute, TextFormatFlags.WordBreak);
             Deco.Divider(g, 0, head.Width, head.Height - 8, Theme.Cyan);
