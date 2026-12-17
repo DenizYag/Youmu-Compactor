@@ -55,7 +55,7 @@ class NavBar : PaintedControl, Deco.IBackdrop
             {
                 using var p = Theme.Round(r, 10);
                 using (var gb = new SolidBrush(Theme.A(Theme.Bg, 150))) g.FillPath(gb, p);
-                using var b = new LinearGradientBrush(r, Theme.A(Theme.Cyan, sel ? 34 : 14), Theme.A(Theme.Magenta, sel ? 14 : 4), 0f);
+                using var b = new LinearGradientBrush(RectangleF.Inflate(r, 2, 0), Theme.A(Theme.Cyan, sel ? 34 : 14), Theme.A(Theme.Magenta, sel ? 14 : 4), 0f);
                 g.FillPath(b, p);
                 if (sel) Theme.GlowLine(g, new PointF(r.X + 1, r.Y + 10), new PointF(r.X + 1, r.Bottom - 10), Theme.Cyan, 2.5f);
             }
@@ -188,8 +188,8 @@ class OverviewView : PaintedControl, Deco.IBackdrop
             using var lf = Theme.Ui(8f, FontStyle.Bold);
             Txt.Draw(g, label, lf, new Point((int)r.X + 16, (int)r.Y + 14), Theme.Mute);
             using var vf = Theme.Display(value.Length > 4 ? 19f : 24f);
-            if (any) Theme.GlowText(g, value, vf, c, new PointF(r.X + 16, r.Y + 34), 6);
-            else Txt.Draw(g, "✓", vf, new Point((int)r.X + 14, (int)r.Y + 34), Theme.Lime);
+            if (any) Theme.GlowText(g, value, vf, c, new PointF(r.X + 18, r.Y + 34), 6);
+            else Txt.Draw(g, "✓", vf, new Point((int)r.X + 15, (int)r.Y + 34), Theme.Lime);
             using var sf = Theme.Ui(8.5f);
             Txt.Draw(g, sub, sf, new Rectangle((int)r.X + 16, (int)r.Y + 68, (int)r.Width - 24, 18), Theme.Mute, TextFormatFlags.EndEllipsis);
         }

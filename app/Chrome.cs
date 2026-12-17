@@ -40,6 +40,9 @@ class TitleBar : Control
     public string Badge { get; set; }
     public string Status { get; set; }
     public double Progress { get; set; } = -1;
+    /// Knopf links neben den Fensterknöpfen: fliegende Blätter an/aus.
+    public Action LeafToggle;
+    public bool LeafOn = true;
 
     public TitleBar(Form f)
     {
@@ -48,11 +51,11 @@ class TitleBar : Control
         f.Resize += (_, _) => Invalidate();
     }
 
-    Rectangle Btn(int i) => new(Width - BtnW * (3 - i), 0, BtnW, Height - 2);
+    Rectangle Btn(int i) => new(Width - BtnW * (4 - i), 0, BtnW, Height - 2);
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        int h = -1; for (int i = 0; i < 3; i++) if (Btn(i).Contains(e.Location)) h = i;
+        int h = -1; for (int i = 0; i < 4; i++) if (Btn(i).Contains(e.Location)) h = i;
         if (h != hoverBtn) { hoverBtn = h; Invalidate(); }
         base.OnMouseMove(e);
     }
@@ -71,9 +74,10 @@ class TitleBar : Control
         if (e.Button == MouseButtons.Left)
             switch (hoverBtn)
             {
-                case 0: form.WindowState = FormWindowState.Minimized; break;
-                case 1: ToggleMax(); break;
-                case 2: form.Close(); break;
+                case 0: LeafOn = !LeafOn; LeafToggle?.Invoke(); Invalidate(); break;
+                case 1: form.WindowState = FormWindowState.Minimized; break;
+                case 2: ToggleMax(); break;
+                case 3: form.Close(); break;
             }
         base.OnMouseUp(e);
     }
@@ -115,12 +119,19 @@ class TitleBar : Control
             if (Progress >= 0) Theme.Bar(g, new RectangleF(cx + 30, 30, 240, 5), Progress, Theme.Cyan, Theme.Magenta);
         }
         // Fensterknöpfe
-        string[] glyph = { "", form.WindowState == FormWindowState.Maximized ? "" : "", "" };
+        string[] glyph = { "", "", form.WindowState == FormWindowState.Maximized ? "" : "", "" };
         using var gf = Theme.Icon(9.5f);
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 4; i++)
         {
             var r = Btn(i);
-            if (i == hoverBtn) { using var hb = new SolidBrush(i == 2 ? Theme.Red : Theme.Hover); g.FillRectangle(hb, r); }
+            if (i == hoverBtn) { using var hb = new SolidBrush(i == 3 ? Theme.Red : Theme.Hover); g.FillRectangle(hb, r); }
+            if (i == 0)
+            {
+                // eigenes Ahornblatt als Schalter (bunt = Blätter fliegen)
+                Deco.Leaf(g, new PointF(r.X + r.Width / 2f, r.Y + r.Height / 2f - 1), 9, -20, LeafOn ? Theme.LeafOrange : Theme.Dim, LeafOn ? 240 : 150);
+                if (!LeafOn) { using var xp = new Pen(Theme.Mute, 1.4f); g.DrawLine(xp, r.X + 15, r.Bottom - 14, r.Right - 15, r.Y + 13); }
+                continue;
+            }
             Txt.Draw(g, glyph[i], gf, r, i == hoverBtn ? Color.White : Theme.Mute, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
         // Neon-Trennlinie

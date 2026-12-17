@@ -21,6 +21,7 @@ public partial class MainForm : Form
     bool gotDone;
 
     readonly TitleBar title;
+    LeafStorm storm;
     readonly NavBar nav = new();
     readonly Mascot youmu = new();
     readonly Panel host = new() { Dock = DockStyle.Fill, BackColor = Theme.Bg };
@@ -126,6 +127,10 @@ public partial class MainForm : Form
         host.Resize += (_, _) => { if (toast.Visible) toast.Location = new Point(host.Width - toast.Width - 28, host.Height - toast.Height - 24); };
         Controls.Add(host); Controls.Add(nav); Controls.Add(title);
         ShowPage("overview");
+        // fliegende Herbstblätter über dem Fenster (abschaltbar über das Blatt in der Titelleiste)
+        title.LeafOn = LeafStorm.On;
+        title.LeafToggle = () => { LeafStorm.On = title.LeafOn; storm ??= new LeafStorm(this); storm.Sync(); };
+        Shown += (_, _) => { if (LeafStorm.On) { storm = new LeafStorm(this); storm.Sync(); } };
         if (Environment.GetCommandLineArgs().Contains("--scan")) Shown += (_, _) => StartScan();
         if (Environment.GetCommandLineArgs().Contains("--demo-expand")) Shown += (_, _) => { foreach (var t in tasks.Where(t => t.Members.Count > 1).Take(1).Concat(tasks.Where(t => t.Kind == "manual").Take(1))) t.Expanded = true; taskList.Relayout(); };
         if (Environment.GetCommandLineArgs().Contains("--demo-report")) Shown += (_, _) => { var r = tasks.FirstOrDefault(t => t.Kind == "report"); if (r != null) { r.Expanded = true; taskList.ScrollTo(r); } };

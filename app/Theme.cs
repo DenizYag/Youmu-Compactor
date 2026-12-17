@@ -31,7 +31,7 @@ static class Theme
     public static void Glass(Graphics g, RectangleF r, float radius, Color accent, bool hover = false)
     {
         using var p = Round(r, radius);
-        using (var b = new System.Drawing.Drawing2D.LinearGradientBrush(r, A(Surface2, 238), A(Surface, 242), 90f)) g.FillPath(b, p);
+        using (var b = new System.Drawing.Drawing2D.LinearGradientBrush(RectangleF.Inflate(r, 0, 2), A(Surface2, 238), A(Surface, 242), 90f)) g.FillPath(b, p);
         // Kristallglas: schräge Facetten-Bänder (Lichtbrechung), auf die Fläche beschnitten
         var st = g.Save(); g.SetClip(p, System.Drawing.Drawing2D.CombineMode.Intersect);
         float fw = Math.Min(r.Width * 0.22f, 90);
@@ -42,14 +42,14 @@ static class Theme
         g.Restore(st);
         var hr = new RectangleF(r.X + 1, r.Y + 1, r.Width - 2, Math.Max(2, r.Height * 0.45f));
         using (var hp = Round(hr, radius))
-        using (var hb = new System.Drawing.Drawing2D.LinearGradientBrush(hr, Color.FromArgb(hover ? 30 : 20, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f)) g.FillPath(hb, hp);
+        using (var hb = new System.Drawing.Drawing2D.LinearGradientBrush(new RectangleF(hr.X, hr.Y - 1, hr.Width, hr.Height + 4), Color.FromArgb(hover ? 30 : 20, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f)) g.FillPath(hb, hp);
         using (var pen = new System.Drawing.Drawing2D.LinearGradientBrush(r, A(accent, hover ? 200 : 120), A(Magenta, hover ? 120 : 50), 35f))
         using (var pp = new Pen(pen, 1.2f)) g.DrawPath(pp, p);
         float f = Math.Min(14, r.Height * 0.3f);
         using var fp = new Pen(A(Color.White, hover ? 90 : 50), 1f);
         g.DrawLine(fp, r.Right - radius - f, r.Y + 1.5f, r.Right - 1.5f, r.Y + radius + f * 0.4f);
         // kleine Kristalle wachsen aus der linken oberen Ecke
-        if (r.Width >= 150 && r.Height >= 56)
+        if (r.Width >= 220 && r.Height >= 130)
         {
             var b0 = new PointF(r.X + 5, r.Y + 5);
             var ca = Mix(accent, Cyan, 0.4);
@@ -276,19 +276,19 @@ class NeonButton : Control
         {
             using (var bb = new SolidBrush(Theme.A(Theme.Bg, 215))) g.FillPath(bb, path);
             for (int i = hover ? 4 : 2; i >= 1; i--) { using var gp = new Pen(Theme.A(acc, 30), i * 2.2f); g.DrawPath(gp, path); }
-            using var fill = new LinearGradientBrush(r, Theme.A(acc, down ? 90 : hover ? 70 : 48), Theme.A(Theme.Magenta, down ? 70 : hover ? 55 : 34), 0f);
+            using var fill = new LinearGradientBrush(RectangleF.Inflate(r, 2, 0), Theme.A(acc, down ? 90 : hover ? 70 : 48), Theme.A(Theme.Magenta, down ? 70 : hover ? 55 : 34), 0f);
             g.FillPath(fill, path);
             using var bp = new Pen(acc, 1.4f); g.DrawPath(bp, path);
         }
         else
         {
-            using var fill = new LinearGradientBrush(r, hover && Enabled ? Theme.Hover : Theme.Surface2, Theme.Surface, 90f); g.FillPath(fill, path);
+            using var fill = new LinearGradientBrush(RectangleF.Inflate(r, 0, 2), hover && Enabled ? Theme.Hover : Theme.Surface2, Theme.Surface, 90f); g.FillPath(fill, path);
             using var bp = new Pen(hover && Enabled ? Theme.A(acc, 180) : Theme.Line, 1.2f); g.DrawPath(bp, path);
         }
         // Glanz oben und Facetten-Kante rechts (Kristallglas)
         var hr = new RectangleF(r.X + 2, r.Y + 1.5f, r.Width - 4, r.Height * 0.42f);
         using (var hp = Theme.Round(hr, 6))
-        using (var hb = new LinearGradientBrush(hr, Color.FromArgb(hover ? 34 : 22, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f)) g.FillPath(hb, hp);
+        using (var hb = new LinearGradientBrush(new RectangleF(hr.X, hr.Y - 1, hr.Width, hr.Height + 4), Color.FromArgb(hover ? 34 : 22, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f)) g.FillPath(hb, hp);
         if (Enabled) using (var fp = new Pen(Theme.A(Color.White, hover ? 110 : 60), 1f)) g.DrawLine(fp, r.Right - 16, r.Y + 1.5f, r.Right - 2, r.Y + 11);
         if (Primary && Enabled) { Deco.Sparkle(g, new PointF(r.Right - 9, r.Y + 6), hover ? 2.6f : 2f, Color.White, hover ? 220 : 160); }
         var fc = !Enabled ? Theme.Dim : Primary ? Color.White : hover ? acc : Theme.Text;

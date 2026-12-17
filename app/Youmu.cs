@@ -227,7 +227,9 @@ static class Deco
         Glow(g, new PointF(X(w * 0.9f), -h * 0.08f), m * 0.45f, Theme.Cyan, 24);
         Glow(g, new PointF(X(w * 1.02f), h * 1.05f), m * 0.36f, Theme.Magenta, 22);
         Glow(g, new PointF(X(-w * 0.05f), h * 1.02f), m * 0.28f, Theme.Silver, 12);
-        Glow(g, new PointF(X(w * 0.18f), h * 0.12f), m * 0.24f, Theme.LeafOrange, 9);
+        Glow(g, new PointF(X(w * 0.18f), h * 0.12f), m * 0.3f, Theme.LeafOrange, 16);
+        Glow(g, new PointF(X(w * 0.5f), h * 1.08f), m * 0.34f, Theme.LeafRed, 14);
+        Glow(g, new PointF(X(w * 0.98f), h * 0.3f), m * 0.22f, Theme.LeafGold, 9);
         Glow(g, new PointF(X(w * 0.55f), h * 0.55f), m * 0.3f, Theme.Violet, 7);
 
         // 1) Tiefe: große, unscharfe Kristalle weit hinten
@@ -287,8 +289,20 @@ static class Deco
             Crystal(g, p, hh, hh * R(rnd, 0.36f, 0.5f), R(rnd, 0, 360), Ice[rnd.Next(Ice.Length)], near ? rnd.Next(26, 48) : rnd.Next(14, 30));
         }
 
-        // 5) Herbstblätter und Kirschblüten (ruhend)
-        int leaves = (int)(12 + 18 * area);
+        // 5) Herbst: Ahornzweige aus den oberen Ecken, Laubteppich am unteren Rand, verstreute Blätter
+        if (w > 400 && h > 260)
+        {
+            float bs = Math.Min(1.3f, h / 800f + 0.3f);
+            Branch(g, new PointF(w + 4, h * 0.06f), new PointF(w * 0.74f, h * 0.2f), 150 * bs, rnd, 1);
+            if (w > 900) Branch(g, new PointF(w * 0.58f, -4), new PointF(w * 0.5f, h * 0.12f), 90 * bs, rnd, 0.7f);
+            Branch(g, new PointF(-4, h * 0.62f), new PointF(w * 0.07f, h * 0.7f), 70 * bs, rnd, 0.6f);
+        }
+        for (int i = 0; i < (int)(w / 9f); i++)
+        {
+            float y = h - (float)Math.Pow(rnd.NextDouble(), 2.2) * 46;
+            Leaf(g, new PointF(R(rnd, -10, w + 10), y), R(rnd, 6, 12), R(rnd, 0, 360), Theme.Autumn[rnd.Next(Theme.Autumn.Length)], rnd.Next(40, 96));
+        }
+        int leaves = (int)(30 + 40 * area);
         for (int i = 0; i < leaves; i++)
             Leaf(g, new PointF(R(rnd, 0, w), R(rnd, 0, h)), R(rnd, 6, 13), R(rnd, 0, 360), Theme.Autumn[rnd.Next(Theme.Autumn.Length)], rnd.Next(38, 84));
         for (int i = 0; i < 6 + (int)(8 * area); i++) Petal(g, new PointF(R(rnd, 0, w), R(rnd, 0, h)), 5 + i % 3 * 2, rnd.Next(360), 22 + i % 3 * 10);
@@ -302,6 +316,34 @@ static class Deco
             Wisp(g, new PointF(X(w * 0.6f), h * 0.9f), 4.5f, Theme.Silver, 55, 2.2f);
             Wisp(g, new PointF(X(w * 0.94f), h * 0.22f), 4f, Theme.Magenta, 50, 1.3f);
         }
+    }
+
+    /// Ahornzweig (eigene Form): sich verjüngender Ast mit Seitentrieben und Blattbüscheln.
+    public static void Branch(Graphics g, PointF from, PointF to, float leafSpread, Random rnd, float scale)
+    {
+        using var bark = new SolidBrush(Theme.A(Theme.Mix(Theme.Bg, Theme.LeafWine, 0.75), 200));
+        void Twig(PointF a, PointF b, float w0, int depth)
+        {
+            var mid = new PointF((a.X + b.X) / 2 + (b.Y - a.Y) * 0.15f, (a.Y + b.Y) / 2 - (b.X - a.X) * 0.15f);
+            const int n = 14;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)n, u = 1 - t;
+                var p = new PointF(u * u * a.X + 2 * u * t * mid.X + t * t * b.X, u * u * a.Y + 2 * u * t * mid.Y + t * t * b.Y);
+                float wd = Math.Max(0.8f, w0 * (1 - t * 0.75f));
+                g.FillEllipse(bark, p.X - wd / 2, p.Y - wd / 2, wd, wd);
+                if (depth == 0 && i % 4 == 3)
+                {
+                    float ang = (float)Math.Atan2(b.Y - a.Y, b.X - a.X) + (i % 8 == 3 ? 1f : -1f) * 0.9f;
+                    float len = leafSpread * 0.45f * (1 - t * 0.5f);
+                    Twig(p, new PointF(p.X + (float)Math.Cos(ang) * len, p.Y + (float)Math.Sin(ang) * len), wd * 0.55f, 1);
+                }
+            }
+            // Blattbüschel am Ende
+            for (int k = 0; k < (depth == 0 ? 5 : 3); k++)
+                Leaf(g, new PointF(b.X + R(rnd, -14, 14) * scale, b.Y + R(rnd, -10, 16) * scale), R(rnd, 9, 15) * scale, R(rnd, 0, 360), Theme.Autumn[rnd.Next(Theme.Autumn.Length)], rnd.Next(120, 190));
+        }
+        Twig(from, to, 9 * scale, 0);
     }
 
     /// Seitenleiste: hängende Kristalle oben, Kristallnaht am rechten Rand, Cluster unten, Schatten hinter dem Menü.
@@ -328,7 +370,9 @@ static class Deco
         }
         Cluster(g, new PointF(w - 14, h + 6), 110, -14, 7, rnd, 54);
         for (int i = 0; i < 26; i++) Crystal(g, new PointF(R(rnd, 0, w), R(rnd, 0, h)), R(rnd, 5, 14), R(rnd, 2.5f, 5), R(rnd, 0, 360), Ice[rnd.Next(Ice.Length)], rnd.Next(18, 40));
-        for (int i = 0; i < 9; i++) Leaf(g, new PointF(R(rnd, 0, w), R(rnd, 0, h)), R(rnd, 5, 10), R(rnd, 0, 360), Theme.Autumn[rnd.Next(Theme.Autumn.Length)], rnd.Next(34, 70));
+        Glow(g, new PointF(w * 0.3f, h), 220, Theme.LeafRed, 14);
+        for (int i = 0; i < 22; i++) Leaf(g, new PointF(R(rnd, 0, w), R(rnd, 0, h)), R(rnd, 5, 10), R(rnd, 0, 360), Theme.Autumn[rnd.Next(Theme.Autumn.Length)], rnd.Next(34, 80));
+        for (int i = 0; i < 26; i++) Leaf(g, new PointF(R(rnd, -6, w + 6), h - (float)Math.Pow(rnd.NextDouble(), 2) * 34), R(rnd, 6, 11), R(rnd, 0, 360), Theme.Autumn[rnd.Next(Theme.Autumn.Length)], rnd.Next(50, 110));
         for (int i = 0; i < 14; i++) Sparkle(g, new PointF(R(rnd, 0, w), R(rnd, 0, h)), R(rnd, 1.5f, 4), i % 2 == 0 ? Theme.Cyan : Theme.Magenta, rnd.Next(40, 110));
     }
 
