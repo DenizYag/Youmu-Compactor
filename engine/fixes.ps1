@@ -34,10 +34,13 @@ function Invoke-Clean([string]$Id) {
     $freed = [int64]0; $failed = 0
     $flt = '*'; if ($t.filter) { $flt = $t.filter }
     $age = 0; if ($t.age) { $age = $t.age }
-    foreach ($p in (Resolve-Paths $t.paths)) {
+    if ($t.files) {
+        foreach ($p in (Resolve-Paths $t.paths)) { try { $sz = (Get-Item -LiteralPath $p -Force).Length; Remove-Item -LiteralPath $p -Force -ErrorAction Stop; $freed += $sz } catch { $failed++ } }
+    }
+    else { foreach ($p in (Resolve-Paths $t.paths)) {
         $r = Remove-DirContents $p -MinAgeDays $age -Filter $flt
         $freed += $r.Freed; $failed += $r.Failed
-    }
+    } }
     foreach ($s in $restart) { Start-Service $s -ErrorAction SilentlyContinue }
     $Sync.Freed += $freed
     $msg = "$($t.label): $(Format-Bytes $freed) freigegeben"

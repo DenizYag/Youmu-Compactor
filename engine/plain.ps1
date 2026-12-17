@@ -70,6 +70,14 @@ function Set-SimpleView {
             '^tw-privacy-' { $grp = 'privacy' }
             '^tw-security-autoplay$' { $kind = 'auto'; $st = 'Automatische Wiedergabe für USB-Sticks abschalten'; $why = 'Verhindert, dass ein fremder USB-Stick beim Einstecken etwas startet.' }
             '^tw-comfort-storage-sense$' { $kind = 'auto'; $st = 'Automatisches Aufräumen einschalten'; $why = 'Windows leert dann regelmäßig Temp-Dateien und den Papierkorb (Dateien älter als 30 Tage).' }
+            '^clean-br-' {
+                $bn = "$($f.browser)"; $grp = 'br-' + ($bn -replace '\W', '').ToLower()
+                if (-not $script:GroupText.ContainsKey($grp)) { $script:GroupText[$grp] = @("$bn aufräumen", "Wähle selbst, was weg darf. Passwörter, Cookies (Logins), Lesezeichen, Autofill und offene Tabs fasse ich nie an. $bn muss dafür geschlossen sein.") }
+                $st = switch ($f.bkind) { 'cache' { 'Cache – Bilder & Skripte von Webseiten' } 'sw' { 'Website-Offline-Daten' } 'history' { 'Verlauf & Download-Liste' } default { $f.title } }
+                $st += ' · ' + (Format-Bytes $f.bytes)
+                $why = $f.note
+                break
+            }
             '^(clean-(?!total)|recycle$)' { $grp = 'clean' }
             '^appx-' { $grp = $(if ($id -match $script:JunkApps) { 'appx' } else { 'appx2' }) }
             '^plan$' { $kind = 'plansum' }

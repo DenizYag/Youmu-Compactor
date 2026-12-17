@@ -1,5 +1,38 @@
 ﻿# Alle Prüfungen. Jede Funktion meldet Ergebnisse über Add-Finding.
 
+# ---------------------------------------------------------------- Browser-Ziele
+# Pro Browser getrennte Datenarten. Passwörter, Cookies, Lesezeichen, Autofill, Tabs und
+# Website-Speicher (Local Storage/IndexedDB) stehen absichtlich NICHT in dieser Liste – sie werden nie gelöscht.
+$script:Browsers = @(
+    @{ key = 'chrome';  name = 'Chrome';   data = "$L\Google\Chrome\User Data";           prof = '*'; proc = 'chrome' }
+    @{ key = 'edge';    name = 'Edge';     data = "$L\Microsoft\Edge\User Data";          prof = '*'; proc = 'msedge' }
+    @{ key = 'brave';   name = 'Brave';    data = "$L\BraveSoftware\Brave-Browser\User Data"; prof = '*'; proc = 'brave' }
+    @{ key = 'vivaldi'; name = 'Vivaldi';  data = "$L\Vivaldi\User Data";                 prof = '*'; proc = 'vivaldi' }
+    @{ key = 'opera';   name = 'Opera';    data = "$A\Opera Software\Opera Stable";       prof = '';  cache = "$L\Opera Software\Opera Stable"; proc = 'opera' }
+    @{ key = 'operagx'; name = 'Opera GX'; data = "$A\Opera Software\Opera GX Stable";    prof = '';  cache = "$L\Opera Software\Opera GX Stable"; proc = 'opera' }
+)
+function Get-BrowserTargets {
+    foreach ($b in $script:Browsers) {
+        if (-not (Test-Path -LiteralPath $b.data)) { continue }
+        $p = if ($b.prof) { "$($b.data)\$($b.prof)" } else { $b.data }
+        $c = if ($b.cache) { $b.cache } else { $p }
+        @{ id = "br-$($b.key)-cache"; browser = $b.name; bkind = 'cache'; label = "$($b.name): Cache"; min = 20MB; proc = $b.proc
+           paths = @("$c\Cache", "$c\Code Cache", "$c\GPUCache", "$c\DawnGraphiteCache", "$c\DawnWebGPUCache", "$($b.data)\GrShaderCache", "$($b.data)\ShaderCache", "$($b.data)\GraphiteDawnCache")
+           note = 'Seiten laden beim ersten Besuch kurz langsamer. Logins bleiben.' }
+        @{ id = "br-$($b.key)-sw"; browser = $b.name; bkind = 'sw'; label = "$($b.name): Website-Offline-Daten"; min = 20MB; proc = $b.proc
+           paths = @("$p\Service Worker\CacheStorage", "$p\Service Worker\ScriptCache")
+           note = 'Zwischengespeicherte Web-Apps (z. B. YouTube, Discord im Browser). Laden sich neu, Logins bleiben.' }
+        @{ id = "br-$($b.key)-history"; browser = $b.name; bkind = 'history'; label = "$($b.name): Verlauf & Download-Liste"; min = 1MB; proc = $b.proc; files = $true; defoff = $true
+           paths = @("$p\History", "$p\History-journal", "$p\Visited Links", "$p\Top Sites", "$p\Top Sites-journal", "$p\Shortcuts", "$p\Shortcuts-journal")
+           note = 'Besuchte Seiten und die Liste der Downloads (nicht die Dateien selbst). Lesezeichen, Passwörter und Cookies bleiben.' }
+    }
+    if (Test-Path "$L\Mozilla\Firefox\Profiles") {
+        @{ id = 'br-firefox-cache'; browser = 'Firefox'; bkind = 'cache'; label = 'Firefox: Cache'; min = 20MB; proc = 'firefox'
+           paths = @("$L\Mozilla\Firefox\Profiles\*\cache2", "$L\Mozilla\Firefox\Profiles\*\startupCache", "$L\Mozilla\Firefox\Profiles\*\jumpListCache")
+           note = 'Logins, Cookies und Lesezeichen bleiben.' }
+    }
+}
+
 # ---------------------------------------------------------------- Aufräum-Ziele
 function Get-CleanTargets {
     $W = $env:windir; $P = $env:ProgramData
@@ -9,11 +42,6 @@ function Get-CleanTargets {
         @{ id = 'shader-nv';   label = 'NVIDIA Shader-Cache'; paths = @("$L\NVIDIA\DXCache", "$L\NVIDIA\GLCache", "$P\NVIDIA Corporation\NV_Cache", "$env:USERPROFILE\AppData\LocalLow\NVIDIA\PerDriverVersion\DXCache"); note = 'Wird automatisch neu aufgebaut, erste Spielstarts können kurz ruckeln.' }
         @{ id = 'shader-amd';  label = 'AMD Shader-Cache'; paths = @("$L\AMD\DxCache", "$L\AMD\DxcCache", "$L\AMD\GLCache", "$L\AMD\VkCache"); note = 'Wird automatisch neu aufgebaut.' }
         @{ id = 'shader-d3d';  label = 'DirectX Shader-Cache'; paths = @("$L\D3DSCache"); note = 'Wird automatisch neu aufgebaut.' }
-        @{ id = 'br-chrome';   label = 'Chrome-Cache'; paths = @("$L\Google\Chrome\User Data\*\Cache", "$L\Google\Chrome\User Data\*\Code Cache", "$L\Google\Chrome\User Data\*\GPUCache"); proc = 'chrome' }
-        @{ id = 'br-edge';     label = 'Edge-Cache'; paths = @("$L\Microsoft\Edge\User Data\*\Cache", "$L\Microsoft\Edge\User Data\*\Code Cache", "$L\Microsoft\Edge\User Data\*\GPUCache"); proc = 'msedge' }
-        @{ id = 'br-brave';    label = 'Brave-Cache'; paths = @("$L\BraveSoftware\Brave-Browser\User Data\*\Cache", "$L\BraveSoftware\Brave-Browser\User Data\*\Code Cache", "$L\BraveSoftware\Brave-Browser\User Data\*\GPUCache"); proc = 'brave' }
-        @{ id = 'br-opera';    label = 'Opera-Cache'; paths = @("$L\Opera Software\*\Cache", "$A\Opera Software\*\Code Cache"); proc = 'opera' }
-        @{ id = 'br-firefox';  label = 'Firefox-Cache'; paths = @("$L\Mozilla\Firefox\Profiles\*\cache2"); proc = 'firefox' }
         @{ id = 'app-discord'; label = 'Discord-Cache'; paths = @("$A\discord\Cache", "$A\discord\Code Cache", "$A\discord\GPUCache"); proc = 'Discord' }
         @{ id = 'app-spotify'; label = 'Spotify-Cache'; paths = @("$L\Spotify\Data", "$L\Packages\SpotifyAB.SpotifyMusic_*\LocalCache\Spotify\Data"); proc = 'Spotify' }
         @{ id = 'app-teams';   label = 'Teams-Cache'; paths = @("$A\Microsoft\Teams\Cache", "$A\Microsoft\Teams\Service Worker\CacheStorage", "$L\Packages\MSTeams_*\LocalCache\Microsoft\MSTeams\EBWebView\Default\Cache"); proc = 'Teams', 'ms-teams' }
@@ -28,6 +56,7 @@ function Get-CleanTargets {
         @{ id = 'dev-npm';     label = 'npm-Cache'; paths = @("$L\npm-cache\_cacache") }
         @{ id = 'dev-pip';     label = 'pip-Cache'; paths = @("$L\pip\cache", "$L\pip\Cache") }
         @{ id = 'dev-yarn';    label = 'Yarn-Cache'; paths = @("$L\Yarn\Cache") }
+        Get-BrowserTargets
         @{ id = 'logs-win';    label = 'Alte Windows-Logs (> 30 Tage)'; paths = @("$W\Logs\CBS", "$W\Logs\DISM", "$W\Panther"); age = 30; admin = $true; filter = '*.log' }
     )
 }
@@ -355,18 +384,22 @@ function Test-Cleanup {
     foreach ($t in Get-CleanTargets) {
         $paths = Resolve-Paths $t.paths
         $b = [int64]0; $n = 0
+        if ($t.files) { foreach ($p in $paths) { try { $b += (Get-Item -LiteralPath $p -Force).Length; $n++ } catch {} }; $paths = @() }
         foreach ($p in $paths) {
             $flt = '*'; if ($t.filter) { $flt = $t.filter }
             $age = 0; if ($t.age) { $age = $t.age }
             $s = Get-DirStats $p -MinAgeDays $age -Filter $flt
             $b += $s.Bytes; $n += $s.Files
         }
-        if ($b -lt 50MB) { continue }
+        $min = 50MB; if ($t.min) { $min = $t.min }
+        if ($b -lt $min) { continue }
+        if ($t.files) { $paths = Resolve-Paths $t.paths }
         $all += $b
         $sev = 'info'; if ($b -gt 5GB) { $sev = 'medium' } elseif ($b -gt 1GB) { $sev = 'low' }
         $note = "$($t.note)"
         if ($t.proc) { $note = ($note + ' Das Programm muss dafür geschlossen sein, sonst wird es übersprungen.').Trim() }
         Add-Finding cleanup "clean-$($t.id)" ("{0}: {1}" -f $t.label, (Format-Bytes $b)) $sev ("{0:N0} Dateien in`n{1}" -f $n, ($paths -join "`n")) '' @(New-Fix "clean:$($t.id)" "$($t.label) leeren" -Admin:([bool]$t.admin) -Note $note) $b
+        if ($t.browser) { $fd = $Sync.Findings[$Sync.Findings.Count - 1]; $fd.browser = $t.browser; $fd.bkind = $t.bkind; $fd.defoff = [bool]$t.defoff; $fd.note = $note }
     }
     # Papierkorb
     try {

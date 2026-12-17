@@ -9,6 +9,7 @@ record FixItem(string Id, string Label, bool Admin, string Risk, bool Confirm, s
 record Finding(string Cat, string Id, string Title, string Sev, string Detail, string Rec, List<FixItem> Fixes, long Bytes)
 {
     public string Kind { get; init; } = "info";
+    public bool DefOff { get; init; }
     public string Group { get; init; } = "";
     public string STitle { get; init; } = "";
     public string SWhy { get; init; } = "";
@@ -136,6 +137,8 @@ public class MainForm : Form
         if (Environment.GetCommandLineArgs().Contains("--scan")) Shown += (_, _) => StartScan();
         if (Environment.GetCommandLineArgs().Contains("--demo-expand")) Shown += (_, _) => { foreach (var t in tasks.Where(t => t.Members.Count > 1).Take(1).Concat(tasks.Where(t => t.Kind == "manual").Take(1))) t.Expanded = true; taskList.Relayout(); };
         if (Environment.GetCommandLineArgs().Contains("--demo-report")) Shown += (_, _) => { var r = tasks.FirstOrDefault(t => t.Kind == "report"); if (r != null) { r.Expanded = true; taskList.ScrollTo(r); } };
+        var dk = Array.IndexOf(Environment.GetCommandLineArgs(), "--demo-key");
+        if (dk > 0) Shown += (_, _) => { var pre = Environment.GetCommandLineArgs()[dk + 1]; var hit = tasks.Where(x => x.Key.StartsWith(pre)).ToList(); foreach (var x in hit) x.Expanded = true; if (hit.Count > 0) taskList.ScrollTo(hit[0]); };
         if (Environment.GetCommandLineArgs().Contains("--demo-confirm")) Shown += (_, _) => BeginInvoke(StartFix);
         var ai = Array.IndexOf(Environment.GetCommandLineArgs(), "--page");
         if (ai > 0 && ai + 1 < Environment.GetCommandLineArgs().Length && pages.ContainsKey(Environment.GetCommandLineArgs()[ai + 1])) Shown += (_, _) => ShowPage(Environment.GetCommandLineArgs()[ai + 1]);
@@ -405,7 +408,7 @@ public class MainForm : Form
                     f.TryGetProperty("bytes", out var b) && b.ValueKind == JsonValueKind.Number ? b.GetInt64() : 0)
                 {
                     Kind = kind, Group = Str(f, "group"), STitle = Str(f, "stitle") is { Length: > 0 } st ? st : Str(f, "title"),
-                    SWhy = Str(f, "swhy") is { Length: > 0 } sw ? sw : Str(f, "rec"), Todo = Str(f, "todo"), Pick = pick,
+                    SWhy = Str(f, "swhy") is { Length: > 0 } sw ? sw : Str(f, "rec"), Todo = Str(f, "todo"), Pick = pick, DefOff = f.TryGetProperty("defoff", out var dof) && dof.ValueKind == JsonValueKind.True,
                     Ready = f.TryGetProperty("ready", out var rd) ? rd.ValueKind == JsonValueKind.True : fixes.Any(x => x.Id == pick && x.Available)
                 };
             }).ToList();
@@ -516,7 +519,7 @@ public class MainForm : Form
         foreach (var t in list)
         {
             if (prev.TryGetValue(t.Key, out var o)) { t.Checked = o.Checked && t.Checkable; t.Expanded = o.Expanded; foreach (var x in o.Off) t.Off.Add(x); }
-            else t.Checked = t.Checkable && t.Kind is "auto" or "plan";
+            else { t.Checked = t.Checkable && t.Kind is "auto" or "plan"; foreach (var m in t.Members.Where(m => m.DefOff)) t.Off.Add(m.Id); if (t.Checked && !t.Active.Any()) t.Checked = false; }
         }
         tasks = list.OrderBy(t => Array.IndexOf(KindOrder, t.Kind)).ThenByDescending(t => t.Kind == "ask" ? t.Bytes : 0).ThenByDescending(t => t.Members.Count).ToList();
         RefreshTaskStatus();
