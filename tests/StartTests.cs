@@ -27,7 +27,7 @@ public class StartTests
     [Fact]
     public void Anleitung_wird_als_Datei_geschrieben()
     {
-        var ordner = Path.Combine(@"C:\Users\Deniz.Yagbasan\Desktop\Projekte\Andere\_Temp\youmu-p17", "anleitung-test");
+        var ordner = Path.GetFullPath(Path.Combine(Repo.Wurzel, "..", "_Temp", "youmu-p17", "anleitung-test"));
         var datei = MainForm.AnleitungSchreiben(ordner);
         Assert.True(File.Exists(datei) && datei.EndsWith("Anleitung.html"), "Datei fehlt: " + datei);
         Assert.True(File.ReadAllText(datei).Contains("<html lang=\"de\">"), "Anleitung ohne html-Kopf");
