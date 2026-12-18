@@ -49,7 +49,7 @@ static class SensorHost
             while (DateTime.Now < until && !p.HasExited)
             {
                 HideWindowsOf(p.Id);
-                if (HasCpuTemp()) break;
+                if (HasCpuTemp()) state = "ok";   // sofort melden, aber das Fenster weiter die vollen 15 s ausblenden
                 Thread.Sleep(150);
             }
             state = HasCpuTemp() ? "ok" : "failed";

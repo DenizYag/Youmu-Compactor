@@ -397,7 +397,7 @@ function Get-WingetPath {
 }
 
 # Liest die Tabelle von »winget upgrade« (Text -> Zeilen Name/Id/Version/Available). Gelesen wird von rechts nach Wörtern,
-# nicht über Spaltenpositionen: gekürzte Namen (…) und breite Zeichen verschieben die Spalten. Unbekannte Kopfzeile = keine Zeilen.
+# nicht über Spaltenpositionen: gekürzte Namen (…) und breite Zeichen verschieben die Spalten. Kopfzeile sprachunabhängig: 4–5 Wörter (Name, Id, Version, Verfügbar[, Quelle]) direkt über der Trennlinie; sonst keine Zeilen.
 function ConvertFrom-WingetTable([string]$Text) {
     $out = New-Object System.Collections.Generic.List[object]
     # winget überschreibt Fortschrittszeilen mit CR: je Zeile zählt der letzte nichtleere Teil
@@ -406,7 +406,7 @@ function ConvertFrom-WingetTable([string]$Text) {
     for ($i = 0; $i -lt $lines.Count - 1; $i++) {
         if ($lines[$i + 1] -notmatch '^\s*-{10,}') { continue }
         $k = @("$($lines[$i])".Trim() -split '\s+')
-        if ($k.Count -ge 4 -and $k[1] -match '^id$' -and $k[2] -match '^version$') { $h = $i; $hatQuelle = $k.Count -ge 5; break }
+        if ($k.Count -in 4, 5 -and -not @($k | Where-Object { $_ -notmatch '^\p{L}+$' }).Count) { $h = $i; $hatQuelle = $k.Count -ge 5; break }
     }
     if ($h -ge 0) {
         for ($i = $h + 2; $i -lt $lines.Count; $i++) {

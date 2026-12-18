@@ -356,7 +356,9 @@ function Invoke-Fix([string]$FixId) {
         'winget-all' {
             $wg = Get-WingetPath; if (-not $wg) { throw 'winget nicht gefunden' }
             Send-StepNote 'Frage winget nach verfügbaren Updates …'
-            $list = @(Get-WingetUpgrades | Where-Object { $_.Id })
+            # Erst in eine Variable: Get-WingetUpgrades gibt das Array als ein Objekt aus, direkt in die Pipeline käme es als ein einziges $_
+            $alle = Get-WingetUpgrades
+            $list = @($alle | Where-Object { $_.Id })
             # Nur was der Scan als Update angeboten hat: zum Deinstallieren Vorgeschlagenes (RemoveSuggest) bleibt draußen
             $offered = $Sync.Data.WingetInfo
             if ($offered -and $offered.Count) { $list = @($list | Where-Object { $offered.ContainsKey($_.Id) }) }

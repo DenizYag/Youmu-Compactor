@@ -210,6 +210,9 @@ static class AbbruchRegeln
         : modus == "scan" ? AbbruchWeg.Sofort
         : stoppAngefordert ? AbbruchWeg.SofortMitWarnung : AbbruchWeg.NachSchritt;
 
+    /// »Gestoppt – Rest nicht gestartet« stimmt nur, wenn wegen des Stopps wirklich ein Schritt offen blieb (Zustand »open«); kam der Stopp erst nach dem letzten Schritt, nicht.
+    public static bool RestNichtGestartet(bool gestoppt, IEnumerable<string> zustaende) => gestoppt && zustaende.Any(z => z == "open");
+
     public static AbbruchFrage Frage(string modus, AbbruchWeg weg) => weg switch
     {
         AbbruchWeg.SofortMitWarnung => new("Sofort beenden",

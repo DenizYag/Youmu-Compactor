@@ -120,6 +120,25 @@ public sealed class ArbeitsordnerTests : IDisposable
         Assert.Throws<UnauthorizedAccessException>(() => AppPaths.Sichern(ordner, Ich, nurAdmins));
     }
 
+    [Fact]
+    public void Eigenes_Konto_ist_nur_ohne_Rechtetrennung_ein_vertrauter_Besitzer()
+    {
+        var mit = AppPaths.VertrauteBesitzer(Ich, true);
+        var ohne = AppPaths.VertrauteBesitzer(Ich, false);
+        Assert.Contains(Ich, mit);
+        Assert.DoesNotContain(Ich, ohne);   // sonst könnte ein normales Programm desselben Benutzers den Ordner vorab anlegen
+        Assert.Contains(Admins, ohne);
+        Assert.Contains(System_, ohne);
+    }
+
+    [Fact]
+    public void Beim_Anlegen_wird_der_Besitzer_ausdruecklich_auf_Admins_gesetzt()
+    {
+        var sec = AppPaths.SollRechte(Ich, Admins);
+        Assert.Equal(Admins, sec.GetOwner(typeof(SecurityIdentifier)));
+        Assert.Null(AppPaths.SollRechte(Ich).GetOwner(typeof(SecurityIdentifier)));   // ohne Angabe bleibt es beim Standard
+    }
+
     // ---------------------------------------------------------------- Übernahme
 
     string AltOrdnerAnlegen()

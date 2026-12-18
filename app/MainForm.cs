@@ -38,6 +38,7 @@ public partial class MainForm : Form
     readonly NeonButton btnFix = new("Erledigen", true) { Width = 230, Glyph = "\uE73E" };
     readonly ListView lvUndo = new();
     readonly TextBox txtLog = new();
+    readonly EmptyState logEmpty = new() { Title = "NOCH KEINE EINTRÄGE", Body = "Noch keine Einträge. Starte einen Scan, dann steht hier, was passiert.", Mood = Mascot.Mood.Happy };
     readonly NeonButton btnUndo = new("Rückgängig machen", true) { Width = 220, Glyph = "\uE7A7" };
     readonly EmptyState undoEmpty = new() { Title = "NOCH NICHTS ZURÜCKZUNEHMEN", Body = "Noch nichts geändert. Was ich ändere, landet hier – ein Klick und es ist zurück.", Mood = Mascot.Mood.Happy, Visible = false };
     string page = "overview";
@@ -161,7 +162,8 @@ public partial class MainForm : Form
         BuildSensors();
         BuildUndo();
         txtLog.Dock = DockStyle.Fill; txtLog.Multiline = true; txtLog.ReadOnly = true; txtLog.ScrollBars = ScrollBars.Vertical;
-        Theme.StyleText(txtLog); logPage.Controls.Add(txtLog);
+        Theme.StyleText(txtLog); logPage.Controls.Add(txtLog); logPage.Controls.Add(logEmpty); logEmpty.BringToFront();
+        txtLog.TextChanged += (_, _) => { logEmpty.Visible = txtLog.TextLength == 0; if (logEmpty.Visible) logEmpty.BringToFront(); UpdateMascot(); };
 
         pages["overview"] = overview; pages["scan"] = scanView; pages["results"] = resultsPage;
         pages["sensors"] = sensorsPage; pages["undo"] = undoPage; pages["log"] = logPage;
@@ -244,6 +246,7 @@ public partial class MainForm : Form
             "scan" => scanView.Steps.Count == 0 && !busy,
             "results" => tasks.Count == 0,
             "undo" => undoEmpty.Visible,
+            "log" => logEmpty.Visible,
             _ => false
         };
         youmu.Visible = !big;
@@ -404,7 +407,7 @@ public partial class MainForm : Form
             int ok = outs.Count(o => o.State is "ok" or "reboot"), bad = outs.Count(o => o.State is "err" or "timeout");
             if (!complete) bad = Math.Max(1, bad);
             complete &= !gestoppt;
-            youmu.Say(gestoppt ? $"Gestoppt – {ok} erledigt, der Rest wurde nicht gestartet." : bad == 0 ? $"Fertig – {ok} erledigt!" : $"{ok} erledigt, {bad} mit Fehler (Gründe im Bericht).", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
+            youmu.Say(AbbruchRegeln.RestNichtGestartet(gestoppt, outs.Select(o => o.State)) ? $"Gestoppt – {ok} erledigt, der Rest wurde nicht gestartet." : bad == 0 ? $"Fertig – {ok} erledigt!" : $"{ok} erledigt, {bad} mit Fehler (Gründe im Bericht).", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
             RefreshTaskStatus(); BuildTasks();
             var file = WriteFixReport(outs, complete);
             if (ReportDialog.Show(this, outs, complete, file)) StartScan();

@@ -43,6 +43,15 @@ public class AbbruchTests
     }
 
     [Fact]
+    public void Rest_nicht_gestartet_nur_wenn_ein_Schritt_wegen_des_Stopps_offen_blieb()
+    {
+        Assert.True(AbbruchRegeln.RestNichtGestartet(true, new[] { "ok", "open" }));
+        Assert.False(AbbruchRegeln.RestNichtGestartet(true, new[] { "ok", "skip", "err" }), "Stopp erst nach dem letzten Schritt: nichts blieb offen");
+        Assert.False(AbbruchRegeln.RestNichtGestartet(false, new[] { "open" }));
+        Assert.False(AbbruchRegeln.RestNichtGestartet(true, Array.Empty<string>()));
+    }
+
+    [Fact]
     public void Stopp_Marke_heisst_wie_in_der_Engine() => Assert.Equal("stop.flag", AbbruchRegeln.StoppMarke);
 
     [Fact]

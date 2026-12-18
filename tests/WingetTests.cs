@@ -142,14 +142,31 @@ public class WingetTests
     [InlineData("Name Id Version Available Source\r\nApp Foo.App 1.0 1.1 winget")]   // ohne Trennlinie
     public void Ohne_Tabelle_gibt_es_keine_Zeilen(string text) => Assert.Empty(Lesen(text));
 
-    [Fact]
-    public void Unbekannte_Kopfzeile_gibt_keinen_Fund()
+    [Theory]
+    [InlineData("Nombre   Id        Versión  Disponible Origen")]       // Spanisch
+    [InlineData("Nazwa    Identyfikator  Wersja  Dostępne  Źródło")]    // Polnisch
+    public void Kopfzeile_in_anderer_Sprache_wird_ueber_die_Trennlinie_erkannt(string kopf)
     {
-        var r = Lesen(Tabelle(
-            "Nimi    Tunniste  Versio  Saatavilla Lahde",
-            "-------------------------------------------",
-            "App     Foo.App   1.0     1.1        winget"));
-        Assert.Empty(r);
+        var r = Lesen(Tabelle(kopf, "--------------------------------------------------", "App     Foo.App   1.0     1.1        winget"));
+        Assert.True(r.Length == 1 && r[0].Id == "Foo.App" && r[0].Name == "App" && r[0].Available == "1.1", "Zeilen: " + r.Length);
+    }
+
+    [Theory]
+    [InlineData("Nimi    Tunniste  Versio")]                        // zu wenige Spalten
+    [InlineData("Name    Id  Version  Available  Source  Extra")]   // zu viele Spalten
+    [InlineData("Name    Id  Version  Verfügbar:  5")]             // keine reine Wörter-Kopfzeile
+    public void Unklare_Kopfzeile_gibt_keinen_Fund(string kopf)
+    {
+        Assert.Empty(Lesen(Tabelle(kopf, "-------------------------------------------", "App     Foo.App   1.0     1.1        winget")));
+    }
+
+    [Fact]
+    public void Alle_Aufrufer_filtern_das_Ergebnis_erst_nach_dem_Speichern_in_eine_Variable()
+    {
+        // Get-WingetUpgrades gibt das Array per », (…)« als EIN Objekt aus; »Get-WingetUpgrades | Where-Object« sähe nur dieses eine Array als $_
+        foreach (var datei in new[] { "fixes.ps1", "layout.ps1" })
+            Assert.DoesNotContain("Get-WingetUpgrades |", File.ReadAllText(Repo.Engine(datei)));
+        Assert.Contains("$alle = Get-WingetUpgrades", File.ReadAllText(Repo.Engine("fixes.ps1")));
     }
 
     [Fact]

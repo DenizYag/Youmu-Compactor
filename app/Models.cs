@@ -1,4 +1,5 @@
-﻿using System.Security.AccessControl;
+﻿using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
@@ -76,18 +77,36 @@ static class AppPaths
     public static void Vorbereiten()
     {
         if (!Program.IsAdmin) return;
-        var vertraute = new[] { Admins, SystemKonto };
-        Sichern(ProgrammDaten, AlleBenutzer, vertraute);   // der Oberordner darf ebenfalls nur von Admins verändert werden, sonst ließe sich der Unterordner austauschen
-        Sichern(WorkDir, WindowsIdentity.GetCurrent().User!, vertraute);
+        var ich = WindowsIdentity.GetCurrent().User!;
+        var vertraute = VertrauteBesitzer(ich, OhneRechtetrennung());
+        Sichern(ProgrammDaten, AlleBenutzer, vertraute, Admins);   // der Oberordner darf ebenfalls nur von Admins verändert werden, sonst ließe sich der Unterordner austauschen
+        Sichern(WorkDir, ich, vertraute, Admins);
         Uebernehmen(AltOrdner, WorkDir, t => Protokoll.Fehler("Übernahme", new InvalidDataException(t)));
     }
 
+    /// Vertraute Besitzer: Admins und SYSTEM. Das eigene Konto nur, wenn es keine Trennung zwischen normalem und erhöhtem Prozess gibt
+    /// (Benutzerkontensteuerung aus oder eingebauter Administrator): sonst könnte ein normales Programm desselben Benutzers den Ordner vorab anlegen.
+    internal static SecurityIdentifier[] VertrauteBesitzer(SecurityIdentifier ich, bool ohneRechtetrennung)
+        => ohneRechtetrennung ? new[] { Admins, SystemKonto, ich } : new[] { Admins, SystemKonto };
+
+    /// Token-Typ 1 = »Default«: keine verknüpfte zweite Fassung des Tokens, also keine Trennung durch die Benutzerkontensteuerung.
+    static bool OhneRechtetrennung()
+    {
+        using var id = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+        var buf = Marshal.AllocHGlobal(4);
+        try { return GetTokenInformation(id.Token, 18 /* TokenElevationType */, buf, 4, out _) && Marshal.ReadInt32(buf) == 1; }
+        finally { Marshal.FreeHGlobal(buf); }
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, int klasse, IntPtr daten, int laenge, out int benoetigt);
+
     /// Ordner mit Rechten anlegen (Vererbung aus, Admins und SYSTEM alles, der Leser nur lesen) und bei jedem Start prüfen und richtigstellen.
     /// Gehört ein vorhandener Ordner jemand anderem als den vertrauten Besitzern, wird nichts davon benutzt.
-    internal static void Sichern(string ordner, SecurityIdentifier leser, SecurityIdentifier[] vertrauteBesitzer)
+    /// Legt die App den Ordner an, setzt sie den Besitzer ausdrücklich (sonst wäre es bei abgeschalteter Benutzerkontensteuerung das Benutzerkonto).
+    internal static void Sichern(string ordner, SecurityIdentifier leser, SecurityIdentifier[] vertrauteBesitzer, SecurityIdentifier neuerBesitzer = null)
     {
         var info = new DirectoryInfo(ordner);
-        if (!info.Exists) info.Create(SollRechte(leser));   // Rechte schon beim Anlegen, damit es kein offenes Zeitfenster gibt
+        if (!info.Exists) info.Create(SollRechte(leser, neuerBesitzer));   // Rechte schon beim Anlegen, damit es kein offenes Zeitfenster gibt
         info = new DirectoryInfo(ordner);
         if ((info.Attributes & FileAttributes.ReparsePoint) != 0) throw new UnauthorizedAccessException("Der Arbeitsordner ist eine Verknüpfung.");
         var sec = info.GetAccessControl();
@@ -96,9 +115,10 @@ static class AppPaths
         if (!RechteStimmen(sec)) info.SetAccessControl(SollRechte(leser));
     }
 
-    static DirectorySecurity SollRechte(SecurityIdentifier leser)
+    internal static DirectorySecurity SollRechte(SecurityIdentifier leser, SecurityIdentifier besitzer = null)
     {
         var sec = new DirectorySecurity();
+        if (besitzer != null) sec.SetOwner(besitzer);
         sec.SetAccessRuleProtection(true, false);
         foreach (var (sid, rechte) in new[] { (Admins, FileSystemRights.FullControl), (SystemKonto, FileSystemRights.FullControl), (leser, FileSystemRights.ReadAndExecute) })
             sec.AddAccessRule(new FileSystemAccessRule(sid, rechte, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
