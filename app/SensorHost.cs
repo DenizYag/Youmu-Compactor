@@ -8,46 +8,61 @@ namespace YoumuCompactor;
 /// (nur mit Adminrechten, ohne dessen Einstellungen zu ändern) und beendet es mit der App wieder.
 static class SensorHost
 {
-    const string CoreTemp = @"C:\Program Files\Core Temp\Core Temp.exe";
+    static readonly object Sperre = new();
     static Process started;
-    public static string State { get; private set; } = "";
+    static bool laeuft, beendet;
+    static volatile string state = "";
+    public static string State => state;
+
+    /// Installationsort von Core Temp; der Programme-Ordner kommt vom System, nicht fest aus "C:".
+    internal static string CoreTempPfad(string programme) => Path.Combine(programme, "Core Temp", "Core Temp.exe");
 
     public static bool HasCpuTemp()
     {
-        try { return Sensors.Find(Sensors.Read(), "cputemp") != null; } catch { return false; }
+        try { return Sensors.Find(Sensors.Read(), "cputemp") != null; }
+        catch (Exception ex) { Protokoll.Fehler("SensorHost.HasCpuTemp", ex); return false; }
     }
 
-    public static void EnsureAsync() => Task.Run(Ensure);
+    /// Startet höchstens einen Hintergrundlauf; weitere Aufrufe (z. B. nach der Installation) werden ignoriert, solange er läuft.
+    public static void EnsureAsync()
+    {
+        lock (Sperre) { if (laeuft || beendet) return; laeuft = true; }
+        Task.Run(() => { try { Ensure(); } finally { lock (Sperre) laeuft = false; } });
+    }
 
     static void Ensure()
     {
-        if (HasCpuTemp()) { State = "ok"; return; }
-        if (Process.GetProcessesByName("Core Temp").Length > 0) { State = "ok"; return; }
-        var exe = File.Exists(CoreTemp) ? CoreTemp : null;
-        if (exe == null) { State = "missing"; return; }
-        if (!Program.IsAdmin) { State = "needadmin"; return; }
+        if (HasCpuTemp() || Process.GetProcessesByName("Core Temp").Length > 0) { state = "ok"; return; }
+        var exe = CoreTempPfad(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+        if (!File.Exists(exe)) { state = "missing"; return; }
+        if (!Program.IsAdmin) { state = "needadmin"; return; }
         try
         {
-            started = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = Path.GetDirectoryName(exe)! });
-            // Fenster (und evtl. Update-Hinweise) 15 s lang konsequent ausblenden
-            var until = DateTime.Now.AddSeconds(15);
-            while (DateTime.Now < until && started is { HasExited: false })
+            Process p;
+            lock (Sperre)
             {
-                HideWindowsOf(started.Id);
-                RemoveTrayIcons(started.Id);
-                if (HasCpuTemp()) State = "ok";
+                if (beendet) return;
+                p = started = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = Path.GetDirectoryName(exe)! });
+            }
+            // Fenster (und evtl. Update-Hinweise) 15 s lang ausblenden; das Tray-Symbol bleibt, wie vom Hersteller vorgesehen
+            var until = DateTime.Now.AddSeconds(15);
+            while (DateTime.Now < until && !p.HasExited)
+            {
+                HideWindowsOf(p.Id);
+                if (HasCpuTemp()) break;
                 Thread.Sleep(150);
             }
-            State = HasCpuTemp() ? "ok" : "failed";
-            // Core Temp legt pro Kern ein Tray-Symbol an – die entfernen wir dauerhaft (nur bei unserer eigenen Instanz)
-            while (started is { HasExited: false }) { RemoveTrayIcons(started.Id); HideWindowsOf(started.Id); Thread.Sleep(4000); }
+            state = HasCpuTemp() ? "ok" : "failed";
+            p.WaitForExit();   // Hintergrundlauf endet mit Core Temp; Shutdown beendet es mit der App
         }
-        catch { State = "failed"; }
+        catch (Exception ex) { state = "failed"; Protokoll.Fehler("SensorHost.Ensure", ex); }
     }
 
     public static void Shutdown()
     {
-        try { if (started is { HasExited: false }) { RemoveTrayIcons(started.Id); started.Kill(); } } catch { }
+        lock (Sperre) beendet = true;
+        try { if (started is { HasExited: false }) started.Kill(); }
+        catch (Exception ex) { Protokoll.Fehler("SensorHost.Shutdown", ex); }
     }
 
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr p);
@@ -55,31 +70,6 @@ static class SensorHost
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
     delegate bool EnumProc(IntPtr h, IntPtr p);
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct NOTIFYICONDATA
-    {
-        public uint cbSize; public IntPtr hWnd; public uint uID, uFlags, uCallbackMessage; public IntPtr hIcon;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string szTip;
-        public uint dwState, dwStateMask;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string szInfo;
-        public uint uVersion;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string szInfoTitle;
-        public uint dwInfoFlags; public Guid guidItem; public IntPtr hBalloonIcon;
-    }
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern bool Shell_NotifyIcon(uint msg, ref NOTIFYICONDATA d);
-
-    static void RemoveTrayIcons(int pid)
-    {
-        var wins = new List<IntPtr>();
-        EnumWindows((h, _) => { GetWindowThreadProcessId(h, out var p); if (p == pid) wins.Add(h); return true; }, IntPtr.Zero);
-        foreach (var h in wins)
-            for (uint id = 0; id < 64; id++)
-            {
-                var d = new NOTIFYICONDATA { cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATA>(), hWnd = h, uID = id };
-                Shell_NotifyIcon(2, ref d); // NIM_DELETE
-            }
-    }
 
     static void HideWindowsOf(int pid)
     {

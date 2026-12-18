@@ -1,4 +1,9 @@
-﻿namespace YoumuCompactor;
+﻿using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+
+namespace YoumuCompactor;
 
 /// Datensätze aus report.json / fixresults.json.
 record FixItem(string Id, string Label, bool Admin, string Risk, bool Confirm, string Note, bool Available);
@@ -36,11 +41,127 @@ class FixOutcome
     public double Ms;
 }
 
-/// Gemeinsame Pfade (%LOCALAPPDATA%\YoumuCompactor).
+/// Gemeinsame Pfade. Mit Adminrechten liegt der Arbeitsordner unter %ProgramData%\YoumuCompactor\<Benutzer-SID> und ist nur für
+/// Administratoren beschreibbar: Die erhöhte Engine führt Skripte und Aufträge aus diesem Ordner aus, ein normales Programm
+/// des Nutzers darf sie nicht ändern können. Ohne Adminrechte bleibt es %LOCALAPPDATA%\YoumuCompactor (dort wird nichts erhöht).
 static class AppPaths
 {
-    public static readonly string WorkDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YoumuCompactor");
+    const string Ordnername = "YoumuCompactor";
+    const string UebernahmeMarke = "uebernommen.txt";
+    // pending.json (nur Fix-Ids, die die Engine als „wartet auf Neustart“ anzeigt, nie ausführt) und stress-last.json (nur Anzeige)
+    static readonly string[] UebernommeneDateien = { "keep.json", "timings.json", "leaves.off", "pending.json", "stress-last.json" };
+    // Alles, womit ein Nutzer ohne Adminrechte Dateien ändern, anlegen oder Rechte umstellen könnte.
+    const FileSystemRights Schreibrechte = FileSystemRights.WriteData | FileSystemRights.AppendData | FileSystemRights.WriteExtendedAttributes
+        | FileSystemRights.WriteAttributes | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles
+        | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+
+    static readonly SecurityIdentifier Admins = new(WellKnownSidType.BuiltinAdministratorsSid, null);
+    static readonly SecurityIdentifier SystemKonto = new(WellKnownSidType.LocalSystemSid, null);
+    static readonly SecurityIdentifier AlleBenutzer = new(WellKnownSidType.BuiltinUsersSid, null);
+
+    static string AltOrdner => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Ordnername);
+    static string ProgrammDaten => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), Ordnername);
+
+    public static readonly string WorkDir = Waehle(Program.IsAdmin, AltOrdner, ProgrammDaten, WindowsIdentity.GetCurrent().User!.Value);
     public static string In(string name) => Path.Combine(WorkDir, name);
+    /// Eigene Maskottchen-Bilder legt der Nutzer selbst ab, daher immer im eigenen, beschreibbaren Ordner (nur gelesen).
+    public static string BilderDir => AltOrdner;
+
+    /// Ordnerwahl je Rechtestufe (rein rechnend, damit testbar).
+    internal static string Waehle(bool admin, string lokalerOrdner, string programmDatenOrdner, string benutzerSid)
+        => admin ? Path.Combine(programmDatenOrdner, benutzerSid) : lokalerOrdner;
+
+    /// Legt den geschützten Arbeitsordner an, stellt seine Rechte richtig und übernimmt einmalig den alten Stand.
+    /// Muss laufen, bevor irgendetwas (auch das Protokoll) in den Ordner schreibt. Wirft, wenn der Ordner nicht sicher nutzbar ist.
+    public static void Vorbereiten()
+    {
+        if (!Program.IsAdmin) return;
+        var vertraute = new[] { Admins, SystemKonto };
+        Sichern(ProgrammDaten, AlleBenutzer, vertraute);   // der Oberordner darf ebenfalls nur von Admins verändert werden, sonst ließe sich der Unterordner austauschen
+        Sichern(WorkDir, WindowsIdentity.GetCurrent().User!, vertraute);
+        Uebernehmen(AltOrdner, WorkDir, t => Protokoll.Fehler("Übernahme", new InvalidDataException(t)));
+    }
+
+    /// Ordner mit Rechten anlegen (Vererbung aus, Admins und SYSTEM alles, der Leser nur lesen) und bei jedem Start prüfen und richtigstellen.
+    /// Gehört ein vorhandener Ordner jemand anderem als den vertrauten Besitzern, wird nichts davon benutzt.
+    internal static void Sichern(string ordner, SecurityIdentifier leser, SecurityIdentifier[] vertrauteBesitzer)
+    {
+        var info = new DirectoryInfo(ordner);
+        if (!info.Exists) info.Create(SollRechte(leser));   // Rechte schon beim Anlegen, damit es kein offenes Zeitfenster gibt
+        info = new DirectoryInfo(ordner);
+        if ((info.Attributes & FileAttributes.ReparsePoint) != 0) throw new UnauthorizedAccessException("Der Arbeitsordner ist eine Verknüpfung.");
+        var sec = info.GetAccessControl();
+        if (sec.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier besitzer || !vertrauteBesitzer.Contains(besitzer))
+            throw new UnauthorizedAccessException("Der Arbeitsordner gehört keinem Administrator.");
+        if (!RechteStimmen(sec)) info.SetAccessControl(SollRechte(leser));
+    }
+
+    static DirectorySecurity SollRechte(SecurityIdentifier leser)
+    {
+        var sec = new DirectorySecurity();
+        sec.SetAccessRuleProtection(true, false);
+        foreach (var (sid, rechte) in new[] { (Admins, FileSystemRights.FullControl), (SystemKonto, FileSystemRights.FullControl), (leser, FileSystemRights.ReadAndExecute) })
+            sec.AddAccessRule(new FileSystemAccessRule(sid, rechte, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        return sec;
+    }
+
+    /// Stimmt es: nicht geerbt, und außer Admins und SYSTEM darf niemand etwas schreiben, anlegen, löschen oder Rechte ändern?
+    internal static bool RechteStimmen(DirectorySecurity sec)
+    {
+        if (!sec.AreAccessRulesProtected) return false;
+        foreach (FileSystemAccessRule r in sec.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
+            var sid = (SecurityIdentifier)r.IdentityReference;
+            if (r.AccessControlType == AccessControlType.Allow && !sid.Equals(Admins) && !sid.Equals(SystemKonto) && (r.FileSystemRights & Schreibrechte) != 0) return false;
+        }
+        return true;
+    }
+
+    /// Einmalige Übernahme aus dem alten Ordner (Verlauf, Merkliste, Zeiten, letzter Belastungstest). Der alte Ordner bleibt unverändert.
+    /// Die Rückgängig-Liste wird bewusst NICHT übernommen: Der alte Ordner ist für jedes Programm des Nutzers beschreibbar, und die erhöhte
+    /// Engine würde die Einträge beim Rückgängig ausführen (Registry, Dienste, Löschen). Verknüpfungen im alten Ordner werden übersprungen,
+    /// damit niemand fremde Dateien in den lesbaren Ordner umleiten kann. Ein Fehler bei einer Datei verhindert weder den Start noch den Rest.
+    internal static void Uebernehmen(string alt, string neu, Action<string> melde)
+    {
+        var marke = Path.Combine(neu, UebernahmeMarke);
+        if (File.Exists(marke) || !Directory.Exists(alt) || Verknuepfung(alt)) return;
+        foreach (var name in UebernommeneDateien) Versuche(name, () => KopiereDatei(Path.Combine(alt, name), Path.Combine(neu, name)), melde);
+        Versuche("reports", () => BerichteKopieren(Path.Combine(alt, "reports"), Path.Combine(neu, "reports"), melde), melde);
+        Versuche("undo.json", () => { var n = ZaehleUndoEintraege(Path.Combine(alt, "undo.json")); if (n != 0) melde($"undo.json aus dem alten Ordner nicht übernommen ({(n < 0 ? "nicht lesbar" : n + " Einträge")})"); }, melde);
+        Versuche(UebernahmeMarke, () => File.WriteAllText(marke, "Verlauf aus dem alten Ordner übernommen.", new UTF8Encoding(false)), melde);
+    }
+
+    static void Versuche(string was, Action aktion, Action<string> melde)
+    {
+        try { aktion(); }
+        catch (Exception ex) { melde($"{was} nicht übernommen: {ex.GetType().Name}"); }
+    }
+
+    static bool Verknuepfung(string pfad) => (File.GetAttributes(pfad) & FileAttributes.ReparsePoint) != 0;
+
+    static void KopiereDatei(string von, string nach)
+    {
+        if (File.Exists(von) && !Verknuepfung(von)) File.Copy(von, nach, true);
+    }
+
+    static void BerichteKopieren(string von, string nach, Action<string> melde)
+    {
+        if (!Directory.Exists(von) || Verknuepfung(von)) return;
+        Directory.CreateDirectory(nach);
+        foreach (var f in Directory.GetFiles(von)) Versuche("Bericht", () => KopiereDatei(f, Path.Combine(nach, Path.GetFileName(f))), melde);
+    }
+
+    /// Anzahl der Einträge (0 = Datei fehlt oder leer, -1 = nicht lesbar), nur zum Protokollieren.
+    static int ZaehleUndoEintraege(string datei)
+    {
+        if (!File.Exists(datei) || Verknuepfung(datei)) return 0;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(datei, Encoding.UTF8));
+            return doc.RootElement.ValueKind == JsonValueKind.Array ? doc.RootElement.GetArrayLength() : 1;
+        }
+        catch (JsonException) { return -1; }
+    }
 }
 
 /// Fortschritt im Taskleisten-Symbol (ITaskbarList3).
@@ -76,7 +197,7 @@ static class Taskbar
     {
         if (tb != null || failed) return tb;
         try { tb = (ITaskbarList3)new TaskbarInstance(); tb.HrInit(); }
-        catch { failed = true; tb = null; }
+        catch (Exception ex) { Protokoll.Fehler("Taskleiste: Anbindung", ex); failed = true; tb = null; }
         return tb;
     }
 
@@ -90,6 +211,6 @@ static class Taskbar
             if (state != last) { t.SetProgressState(hwnd, state); last = state; }
             if (state is State.Normal or State.Error or State.Paused) t.SetProgressValue(hwnd, (ulong)Math.Clamp(pct * 1000, 0, 1000), 1000);
         }
-        catch { failed = true; tb = null; }
+        catch (Exception ex) { Protokoll.Fehler("Taskleiste: Fortschritt", ex); failed = true; tb = null; }
     }
 }

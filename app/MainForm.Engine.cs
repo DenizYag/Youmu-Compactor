@@ -9,8 +9,10 @@ public partial class MainForm
 {
     // ---------------------------------------------------------------- Engine
     /// Engine-Dateien entpacken – nur geänderte Dateien schreiben (schnellerer Start, keine Sperr-Konflikte).
-    void ExtractEngine()
+    /// Läuft vor jedem Start der Engine; false = mindestens eine Datei ist nicht auf dem Stand der App, dann darf die Engine nicht starten.
+    bool ExtractEngine()
     {
+        bool ok = true;
         try
         {
             Directory.CreateDirectory(EngineDir);
@@ -27,10 +29,11 @@ public partial class MainForm
                     if (File.Exists(target) && new FileInfo(target).Length == bytes.Length && File.ReadAllBytes(target).AsSpan().SequenceEqual(bytes)) continue;
                     File.WriteAllBytes(target, bytes);
                 }
-                catch (Exception ex) { txtLog.AppendText($"Engine-Datei {name} nicht geschrieben: {ex.Message}\r\n"); }
+                catch (Exception ex) { ok = false; Protokoll.Fehler("Engine entpacken: " + name, ex); txtLog.AppendText($"Engine-Datei {name} nicht geschrieben: {ex.Message}\r\n"); }
             }
         }
-        catch (Exception ex) { txtLog.AppendText("Engine-Ordner nicht anlegbar: " + ex.Message + "\r\n"); }
+        catch (Exception ex) { ok = false; Protokoll.Fehler("Engine-Ordner anlegen", ex); txtLog.AppendText("Engine-Ordner nicht anlegbar: " + ex.Message + "\r\n"); }
+        return ok;
     }
 
     void Post(Action a)
@@ -67,7 +70,7 @@ public partial class MainForm
         watchdog?.Stop();
         txtLog.AppendText($"Watchdog: {ModeName(engineMode)} meldet sich seit {(int)(quiet * 60)} s nicht mehr – wird beendet.\r\n");
         cancelled = true;
-        try { engine.Kill(true); } catch { }
+        try { engine.Kill(true); } catch (Exception ex) { Protokoll.Fehler("Watchdog: Engine beenden", ex); }
         Taskbar.Set(Handle, Taskbar.State.Error, scanView.Estimate().Pct);
         toast.Show($"{ModeName(engineMode)} hing und wurde beendet. Bitte erneut starten.", Theme.Red);
     }
@@ -75,9 +78,11 @@ public partial class MainForm
     void RunEngine(string mode, Action<bool> done)
     {
         engineMode = mode; cancelled = false; gotDone = false;
-        try { File.Delete(Path.Combine(WorkDir, "skip.flag")); } catch { }
+        try { File.Delete(Path.Combine(WorkDir, "skip.flag")); } catch (Exception ex) { Protokoll.Fehler("Start: skip.flag löschen", ex); }
         SetBusy(true);
         txtLog.AppendText($"──── {DateTime.Now:HH:mm:ss}  {ModeName(mode)} ────\r\n");
+        // Vor jedem Start abgleichen: die Engine läuft erhöht und darf nur die Skripte dieser App-Fassung ausführen
+        if (!ExtractEngine()) { scanView.Finish(); SetBusy(false); toast.Show("Engine nicht aktuell – nicht gestartet, siehe Protokoll", Theme.Red); done(false); return; }
         var psi = new ProcessStartInfo("powershell.exe",
             $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{Path.Combine(EngineDir, "engine.ps1")}\" -Mode {mode} -Dir \"{WorkDir}\"")
         {
@@ -85,7 +90,7 @@ public partial class MainForm
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
-        try { engine?.Dispose(); } catch { }
+        try { engine?.Dispose(); } catch (Exception ex) { Protokoll.Fehler("Start: alte Engine freigeben", ex); }
         var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
         engine = proc;
         proc.OutputDataReceived += (_, e) => { if (e.Data != null) Post(() => HandleLine(e.Data)); };
@@ -93,7 +98,7 @@ public partial class MainForm
         bool finished = false;
         // Erfolg nur, wenn die Engine ihr Ende (@D) gemeldet hat – sonst würde ein alter Bericht als neu gelten
         void Complete() { if (finished) return; finished = true; scanView.Finish(); SetBusy(false); if (!cancelled) done(gotDone); }
-        engineDone = () => { gotDone = true; Complete(); Task.Delay(3000).ContinueWith(_ => { try { if (!proc.HasExited) proc.Kill(true); } catch { } }); };
+        engineDone = () => { gotDone = true; Complete(); Task.Delay(3000).ContinueWith(_ => { try { if (!proc.HasExited) proc.Kill(true); } catch (Exception ex) { Protokoll.Fehler("Engine nach Ende beenden", ex); } }); };
         proc.Exited += (_, _) => Post(Complete);
         try
         {
@@ -116,7 +121,7 @@ public partial class MainForm
         if (!NeonDialog.Ask(this, "Abbrechen?", "Der laufende Vorgang wird gestoppt. Bereits erledigte Schritte bleiben erhalten.", "Abbrechen", "Weiter", Theme.Red)) return;
         if (!busy || engine is not { HasExited: false }) return; // inzwischen von selbst fertig
         cancelled = true;
-        try { engine.Kill(true); } catch { }
+        try { engine.Kill(true); } catch (Exception ex) { Protokoll.Fehler("Abbrechen: Engine beenden", ex); }
         toast.Show($"{ModeName(engineMode)} abgebrochen", Theme.Amber);
     }
 

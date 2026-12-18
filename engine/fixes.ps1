@@ -87,7 +87,7 @@ function Get-WingetReason([int]$Code, [string]$Out) {
         '0x8A150102' = 'Eine andere Installation läuft gerade – warten und später erneut versuchen'
         '0x8A150103' = 'Eine Datei des Programms ist in Benutzung – Programm schließen und erneut versuchen'
         '0x8A150104' = 'Eine benötigte Komponente fehlt – Programm von der Herstellerseite installieren'
-        '0x8A150105' = 'Nicht genug Speicherplatz – Platz auf C: schaffen und erneut versuchen'
+        '0x8A150105' = 'Nicht genug Speicherplatz – Platz auf dem Systemlaufwerk schaffen und erneut versuchen'
         '0x8A150106' = 'Nicht genug Arbeitsspeicher – andere Programme schließen und erneut versuchen'
         '0x8A150107' = 'Keine Internetverbindung – Verbindung prüfen und erneut versuchen'
         '0x8A150108' = 'Installer-Fehler, den nur der Hersteller lösen kann – von der Herstellerseite installieren'
@@ -190,7 +190,7 @@ function Invoke-Clean([string]$Id) {
     }
     $restart = @()
     if ($Id -eq 'wu-cache') { foreach ($s in 'wuauserv', 'bits', 'dosvc') { $sv = Get-Service $s -ErrorAction SilentlyContinue; if ($sv.Status -eq 'Running') { Stop-Service $s -Force -ErrorAction SilentlyContinue; $restart += $s } } }
-    if ($Id -eq 'do-cache') { try { Delete-DeliveryOptimizationCache -Force -ErrorAction Stop | Out-Null } catch {} }
+    if ($Id -eq 'do-cache') { try { Delete-DeliveryOptimizationCache -Force -ErrorAction Stop | Out-Null } catch { Write-PcLog "Übermittlungsoptimierung nicht geleert ($($_.Exception.GetType().Name))" } }
     $freed = [int64]0; $failed = 0
     $flt = '*'; if ($t.filter) { $flt = $t.filter }
     $age = 0; if ($t.age) { $age = $t.age }
@@ -215,6 +215,36 @@ function Invoke-Native([string]$Exe, [string[]]$ArgList, [string]$What) {
     $tail = (($out -replace "`0", '') -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' / '
     if ($code -ne 0) { throw "$What beendet mit Code $code. $tail" }
     "$What fertig. $tail"
+}
+
+# Darf dieser Ordner mit »rd /s /q« gelöscht werden? Reine Prüfung, löscht nichts.
+# Nein bei: Laufwerks-/Freigabewurzel, relativen Pfaden, Sonderzeichen wie " < > | * ?, allem in und über Windows sowie
+# Programm- und Benutzerordnern selbst und allem darüber. Unterordner von Programmen/Benutzer (z. B. Steam in »Program Files (x86)«) bleiben erlaubt.
+# shortcut: 8.3-Kurznamen (PROGRA~1) werden nicht aufgelöst, bei Bedarf GetLongPathName ergänzen
+function Test-LoeschPfadErlaubt([string]$Pfad) {
+    if ([string]::IsNullOrWhiteSpace($Pfad) -or $Pfad -match '["<>|*?]' -or $Pfad -notmatch '^([A-Za-z]:\\|\\\\[^\\?.])') { return $false }
+    try { $voll = [IO.Path]::GetFullPath($Pfad).TrimEnd('\') } catch { return $false }
+    $wurzel = [IO.Path]::GetPathRoot($voll)
+    if (-not $voll.Substring($wurzel.Length).Trim('\')) { return $false }   # Wurzel selbst
+    if ($voll -match '(?i)^[A-Z]:\\(Users\\[^\\]+|Users|Windows|Program Files( \(x86\))?|ProgramData|\$Recycle\.Bin|System Volume Information)$') { return $false }
+    if ($env:windir -and $voll.StartsWith($env:windir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }   # nichts unter Windows
+    $geschuetzt = @($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432, $env:ProgramData, $env:USERPROFILE) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') }
+    foreach ($g in $geschuetzt) {
+        if ($g -ieq $voll -or $g.StartsWith($voll + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    }
+    $true
+}
+
+# Einziger Ort für »rd /s /q«. Der Pfad geht über eine Umgebungsvariable, damit cmd darin nichts ersetzt (%NAME%).
+function Remove-OrdnerBaum([string]$Pfad) {
+    if (-not (Test-LoeschPfadErlaubt $Pfad)) { throw "Unsicherer Pfad – nichts gelöscht: $Pfad" }
+    $env:PCOPT_RD = [IO.Path]::GetFullPath($Pfad).TrimEnd('\')
+    try { cmd /d /c 'rd /s /q "%PCOPT_RD%"' | Out-Null } finally { Remove-Item Env:\PCOPT_RD -ErrorAction SilentlyContinue }
+}
+
+# Spielordner, die nie gelöscht werden: zu kurz, Laufwerkswurzel oder Windows-/Programm-/Benutzerordner (auch eine Ebene darunter)
+function Test-SpielPfadUnsicher([string]$Pfad) {
+    $Pfad.Length -lt 8 -or $Pfad -match '^[A-Za-z]:\\?$' -or $Pfad -match '(?i)^[A-Z]:\\(Windows|Program Files( \(x86\))?|ProgramData|Users)(\\[^\\]+)?$'
 }
 
 function Invoke-Fix([string]$FixId) {
@@ -279,13 +309,13 @@ function Invoke-Fix([string]$FixId) {
             $n = 0; $b = [int64]0
             foreach ($d in $Sync.Data.Dupes) {
                 if (-not (Test-Path -LiteralPath $d.Keep)) { continue }
-                foreach ($r in $d.Remove) { try { $len = (Get-Item -LiteralPath $r).Length; Move-ToRecycleBin $r; $n++; $b += $len } catch {} }
+                foreach ($r in $d.Remove) { try { $len = (Get-Item -LiteralPath $r).Length; Move-ToRecycleBin $r; $n++; $b += $len } catch { Write-PcLog "Datei nicht in den Papierkorb verschoben ($($_.Exception.GetType().Name))" } }
             }
             return "$n Duplikate ($(Format-Bytes $b)) in den Papierkorb verschoben"
         }
         'installers-recycle' {
             $n = 0; $b = [int64]0
-            foreach ($f in $Sync.Data.OldInstallers) { try { $len = (Get-Item -LiteralPath $f).Length; Move-ToRecycleBin $f; $n++; $b += $len } catch {} }
+            foreach ($f in $Sync.Data.OldInstallers) { try { $len = (Get-Item -LiteralPath $f).Length; Move-ToRecycleBin $f; $n++; $b += $len } catch { Write-PcLog "Datei nicht in den Papierkorb verschoben ($($_.Exception.GetType().Name))" } }
             return "$n Dateien ($(Format-Bytes $b)) in den Papierkorb verschoben"
         }
         'winget' {
@@ -357,7 +387,7 @@ function Invoke-Fix([string]$FixId) {
         'feature-off' { return Disable-BloatFeature $arg }
         'steam-dl-clean' {
             if (-not (Test-Path -LiteralPath $arg) -or $arg -notmatch '\\steamapps\\downloading\\\d+$') { throw 'Ordner nicht gefunden' }
-            $b = (Get-DirStats $arg).Bytes; cmd /c rd /s /q "`"$arg`"" | Out-Null; $Sync.Freed += $b
+            $b = (Get-DirStats $arg).Bytes; Remove-OrdnerBaum $arg; $Sync.Freed += $b
             return "Download-Reste gelöscht ($(Format-Bytes $b))"
         }
         'uac-default' {
@@ -429,7 +459,8 @@ function Remove-OldFolderCopy([string]$Name) {
 
 function Invoke-Fixes([string[]]$Ids) {
     $Sync.State = 'fixing'; $Sync.Freed = [int64]0
-    $before = (Get-Volume -DriveLetter C).SizeRemaining
+    $sys = Get-SysLetter
+    $before = (Get-Volume -DriveLetter $sys).SizeRemaining
     $sysFix = @($Ids | Where-Object { $_ -match '^(svc-manual|svc-disable|task-off|feature-off|uac-default|hvci-off|hibernate-off|faststart-off|pagefile-auto|hags-on|smb1-off|uac-on|net-reset|appx-remove|dism|chkdsk-fix|trim-on|startup-off|tweak|wu-install|pua-on)' })
     if ($sysFix.Count -and $script:IsAdmin) {
         try { Checkpoint-Computer -Description 'Youmu Compactor vor Änderungen' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop; Write-PcLog 'Wiederherstellungspunkt erstellt' }
@@ -438,6 +469,7 @@ function Invoke-Fixes([string[]]$Ids) {
     # Jede Aktion im Arbeits-Runspace mit Zeitlimit, Überspringen (skip.flag) und Leerlauf-Erkennung (siehe Invoke-StepWorker).
     # Umzüge laufen ohne Zeitlimit und ohne Leerlauf-Abbruch, weil ein abgebrochener Umzug halb kopierte Ordner hinterlassen würde.
     $worker = $null; $pending = @()
+    $fixBlock = { $Sync.FixMsg = [string](Invoke-Fix $Sync.FixId) }   # Id über $Sync, nie als Text im Programm
     for ($i = 0; $i -lt $Ids.Count; $i++) {
         $id = $Ids[$i]
         $limit = switch -Regex ($id) { '^move-' { 0 } '^(sfc|dism-|winget-all|wu-install)' { 3600 } '^(uninstall|winget|defender-quickscan|chkdsk)' { 1200 } '^feature-' { 240 } default { 300 } }
@@ -448,8 +480,8 @@ function Invoke-Fixes([string[]]$Ids) {
         Send-EngineLine "@S|$i|$limit|$(Get-FixExpectMs $id)"; $sw = [Diagnostics.Stopwatch]::StartNew(); $st = 'ok'; $msg = ''; $err = ''
         if (-not $worker) { try { $worker = New-StepWorker } catch { Write-PcLog "Arbeits-Runspace: $($_.Exception.Message)" } }
         if ($worker) {
-            $Sync.FixMsg = $null
-            $r = Invoke-StepWorker $worker ([scriptblock]::Create("`$Sync.FixMsg = [string](Invoke-Fix '$($id -replace "'", "''")')")) $(if ($limit) { $limit } else { 86400 }) -Index $i -IdleSec $idle -Servicing:$svc
+            $Sync.FixMsg = $null; $Sync.FixId = $id
+            $r = Invoke-StepWorker $worker $fixBlock $(if ($limit) { $limit } else { 86400 }) -Index $i -IdleSec $idle -Servicing:$svc
             if ($r.Skipped) { $st = 'skip'; $worker = $null; $err = Get-SkipReason $r }
             elseif ($r.TimedOut) { $st = 'err'; $worker = $null; $err = "Nach $limit s abgebrochen – Windows hat nicht geantwortet" }
             elseif ($r.Error) { $st = 'err'; $err = ($r.Error -split "`n")[0] }
@@ -474,9 +506,9 @@ function Invoke-Fixes([string[]]$Ids) {
     }
     $Sync.CurStep = -1
     if ($pending.Count) { try { Add-PendingReboot $pending } catch { Write-PcLog "pending.json: $($_.Exception.Message)" } }
-    if ($worker) { try { $worker.Runspace.Dispose() } catch {} }
-    $gain = (Get-Volume -DriveLetter C).SizeRemaining - $before
-    Write-PcLog ("Fertig. C: hat jetzt {0} mehr frei." -f (Format-Bytes ([math]::Max(0, $gain))))
+    if ($worker) { try { $worker.Runspace.Dispose() } catch { Write-PcLog "Arbeits-Runspace nicht freigegeben ($($_.Exception.GetType().Name))" } }
+    $gain = (Get-Volume -DriveLetter $sys).SizeRemaining - $before
+    Write-PcLog ("Fertig. {0}: hat jetzt {1} mehr frei." -f $sys, (Format-Bytes ([math]::Max(0, $gain))))
     New-Item -ItemType Directory (Join-Path $Sync.Root "reports") -Force | Out-Null
     Add-Content -LiteralPath (Join-Path $Sync.Root "reports\aktionen.log") -Value ($Sync.Log | Select-Object -Last ($Ids.Count + 3)) -Encoding UTF8 -ErrorAction SilentlyContinue
     Set-ScanProgress 100 'Fertig'
@@ -530,7 +562,7 @@ function Install-WindowsUpdates([string]$What) {
         }).AddArgument($crit).AddArgument([bool]$Sync.Emit).AddArgument($kind).AddArgument([int]$(if ($null -ne $Sync.CurStep) { $Sync.CurStep } else { -1 }))
     $h = $ps.BeginInvoke()
     if (-not $h.AsyncWaitHandle.WaitOne($minutes * 60000)) {
-        try { [void]$ps.BeginStop($null, $null) } catch {}
+        try { [void]$ps.BeginStop($null, $null) } catch { Write-PcLog "Update-Suche nicht gestoppt ($($_.Exception.GetType().Name))" }
         throw "Windows Update ist nach $minutes Minuten nicht fertig geworden. Eine angefangene Installation läuft ggf. im Hintergrund weiter – später unter Einstellungen → Windows Update nachsehen."
     }
     $res = @($ps.EndInvoke($h)) | Where-Object { $_ -is [hashtable] } | Select-Object -Last 1
@@ -556,6 +588,7 @@ function Move-DataItem([string]$Arg) {
     $dst = Join-Path $destDir $it.Name
     if (Test-Path -LiteralPath $dst) { throw "Am Ziel gibt es schon »$($it.Name)« – nichts verändert" }
     $isDir = $it.PSIsContainer
+    if ($isDir -and -not ((Test-LoeschPfadErlaubt $src) -and (Test-LoeschPfadErlaubt $dst))) { throw "Unsicherer Pfad – nichts geändert: $src" }   # beide werden später mit rd gelöscht
     $a = if ($isDir) { Get-DirStats $src } else { [pscustomobject]@{ Bytes = [int64]$it.Length; Files = 1 } }
     if ((Get-Volume -DriveLetter $destDir.Substring(0, 1)).SizeRemaining -lt $a.Bytes + 5GB) { throw "Zu wenig Platz auf $($destDir.Substring(0, 2))" }
     New-Item -ItemType Directory -Path $destDir -Force | Out-Null
@@ -565,10 +598,10 @@ function Move-DataItem([string]$Arg) {
     $rc = $LASTEXITCODE
     $ok = $rc -lt 8 -and $(if ($isDir) { $b = Get-DirStats $dst; $b.Files -ge $a.Files -and $b.Bytes -ge $a.Bytes } else { (Test-Path -LiteralPath $dst) -and (Get-Item -LiteralPath $dst -Force).Length -eq $it.Length })
     if (-not $ok) {
-        if ($isDir) { cmd /c rd /s /q "`"$dst`"" | Out-Null } else { Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue }
+        if ($isDir) { Remove-OrdnerBaum $dst } else { Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue }
         throw "Kopieren fehlgeschlagen (robocopy $rc) – Original unverändert"
     }
-    if ($isDir) { cmd /c rd /s /q "`"$src`"" | Out-Null } else { Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue }
+    if ($isDir) { Remove-OrdnerBaum $src } else { Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue }
     if (Test-Path -LiteralPath $src) { throw "Kopie liegt in $dst, aber das Original wird gerade benutzt und konnte nicht (ganz) entfernt werden – Programm schließen und den Rest in $src von Hand löschen" }
     # Verknüpfung nur, wenn das Element auf dem Desktop lag – dort sucht man es sichtbar. Sonst keine.
     $fromDir = Split-Path $src -Parent
@@ -589,6 +622,7 @@ function Undo-DataMove([string]$Orig, [string]$Now) {
     if (-not (Test-Path -LiteralPath $Now)) { throw "Nicht mehr gefunden: $Now" }
     if (Test-Path -LiteralPath $Orig) { throw "Am alten Ort liegt schon wieder etwas: $Orig" }
     $it = Get-Item -LiteralPath $Now -Force
+    if ($it.PSIsContainer -and -not (Test-LoeschPfadErlaubt $Now)) { throw "Unsicherer Pfad – nichts geändert: $Now" }
     $a = if ($it.PSIsContainer) { Get-DirStats $Now } else { [pscustomobject]@{ Bytes = [int64]$it.Length; Files = 1 } }
     if ((Get-Volume -DriveLetter $Orig.Substring(0, 1)).SizeRemaining -lt $a.Bytes + 2GB) { throw "Zu wenig Platz auf $($Orig.Substring(0, 2))" }
     if ($it.PSIsContainer) { $null = robocopy $Now $Orig /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /MT:8 /NFL /NDL /NJH /NJS /NP }
@@ -601,7 +635,7 @@ function Undo-DataMove([string]$Orig, [string]$Now) {
         try { $t = (New-Object -ComObject WScript.Shell).CreateShortcut($l).TargetPath } catch { $t = $null }
         if (-not $t -or $t -ieq $Now) { Remove-Item -LiteralPath $l -Force -ErrorAction SilentlyContinue }
     }
-    if ($it.PSIsContainer) { cmd /c rd /s /q "`"$Now`"" | Out-Null } else { Remove-Item -LiteralPath $Now -Force }
+    if ($it.PSIsContainer) { Remove-OrdnerBaum $Now } else { Remove-Item -LiteralPath $Now -Force }
 }
 
 # Spiel ohne Rückfragen deinstallieren (Steam/Epic öffnen bei ihrer eigenen Deinstallation Dialoge).
@@ -610,8 +644,13 @@ function Remove-Game([string]$Arg) {
     $launcher, $appId, $path = $Arg -split '\|', 3
     $path = "$path".TrimEnd('\')
     $leaf = Split-Path $path -Leaf
-    if ($path.Length -lt 8 -or $path -match '^[A-Za-z]:\\?$' -or $path -match '(?i)^[A-Z]:\\(Windows|Program Files( \(x86\))?|ProgramData|Users)(\\[^\\]+)?$') { throw "Unsicherer Pfad – nichts gelöscht: $path" }
+    if (Test-SpielPfadUnsicher $path) { throw "Unsicherer Pfad – nichts gelöscht: $path" }
     if (-not (Test-Path -LiteralPath $path)) { throw "Spielordner nicht gefunden: $path" }
+    if (-not (Test-LoeschPfadErlaubt $path)) { throw "Unsicherer Pfad – nichts geändert: $path" }
+    # Ist der Ordner eine Verknüpfung (vom Tool verschoben), wird deren Ziel gelöscht: es muss dieselben Prüfungen bestehen, bevor etwas angefasst wird
+    $istLink = [bool]((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
+    $tgt = if ($istLink) { "$(@((Get-Item -LiteralPath $path -Force).Target)[0])".TrimEnd('\') } else { '' }
+    if ($tgt -and ((Test-SpielPfadUnsicher $tgt) -or -not (Test-LoeschPfadErlaubt $tgt))) { throw "Unsicherer Pfad – nichts geändert: $tgt" }
     $run = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($path + '\', [StringComparison]::OrdinalIgnoreCase) })
     if ($run.Count) { throw "Spiel läuft gerade ($($run[0].ProcessName)) – bitte schließen und erneut versuchen" }
     switch ($launcher) {
@@ -626,7 +665,7 @@ function Remove-Game([string]$Arg) {
                 if (Get-Process steam -ErrorAction SilentlyContinue) { throw 'Steam ließ sich nicht beenden – bitte Steam schließen und erneut versuchen. Nichts gelöscht.' }
             }
             Remove-Item -LiteralPath (Join-Path $lib "steamapps\appmanifest_$appId.acf") -Force -ErrorAction SilentlyContinue
-            foreach ($sub in 'downloading', 'shadercache', 'temp') { $d = Join-Path $lib "steamapps\$sub\$appId"; if (Test-Path -LiteralPath $d) { cmd /c rd /s /q "`"$d`"" | Out-Null } }
+            foreach ($sub in 'downloading', 'shadercache', 'temp') { $d = Join-Path $lib "steamapps\$sub\$appId"; if (Test-Path -LiteralPath $d) { Remove-OrdnerBaum $d } }
         }
         'Epic' {
             $man = @(Get-ChildItem "$env:ProgramData\Epic\EpicGamesLauncher\Data\Manifests" -Filter *.item -ErrorAction SilentlyContinue | Where-Object {
@@ -654,12 +693,10 @@ function Remove-Game([string]$Arg) {
     }
     $b = (Get-DirStats $path).Bytes
     Write-PcLog "Lösche $path ($(Format-Bytes $b)) …"
-    $it = Get-Item -LiteralPath $path -Force
-    if ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        $tgt = "$(@($it.Target)[0])"   # vom Tool verschoben: Ziel löschen, dann die Verknüpfung
-        if ($tgt -and (Test-Path -LiteralPath $tgt)) { cmd /c rd /s /q "`"$tgt`"" | Out-Null }
+    if ($istLink) {   # Ziel löschen, dann die Verknüpfung
+        if ($tgt -and (Test-Path -LiteralPath $tgt)) { Remove-OrdnerBaum $tgt }
         cmd /c rmdir "`"$path`"" | Out-Null
-    } else { cmd /c rd /s /q "`"$path`"" | Out-Null }
+    } else { Remove-OrdnerBaum $path }
     if (Test-Path -LiteralPath $path) {
         $rest = (Get-DirStats $path).Bytes; $Sync.Freed += [math]::Max(0, $b - $rest)
         throw "»$leaf« vom Launcher entfernt, aber $(Format-Bytes $rest) im Spielordner sind gesperrt – Programm/PC neu starten und $path von Hand löschen"
@@ -678,20 +715,21 @@ function Move-GameFolder([string]$Arg) {
     $run = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($src + '\', [StringComparison]::OrdinalIgnoreCase) })
     if ($run.Count) { throw "Spiel läuft gerade ($($run[0].ProcessName)) – bitte schließen und erneut versuchen" }
     $dst = Join-Path $root (Split-Path $src -Leaf)
+    if (-not ((Test-LoeschPfadErlaubt $dst) -and (Test-LoeschPfadErlaubt "$src.pcopt-alt"))) { throw "Unsicherer Pfad – nichts geändert: $src" }   # beide werden später mit rd gelöscht
     if ((Test-Path -LiteralPath $dst) -and @(Get-ChildItem -LiteralPath $dst -Force).Count) { throw "Ziel ist nicht leer: $dst" }
     $a = Get-DirStats $src
     if ((Get-Volume -DriveLetter $root.Substring(0, 1)).SizeRemaining -lt $a.Bytes + 10GB) { throw "Zu wenig Platz auf $($root.Substring(0, 2))" }
     Write-PcLog "Kopiere $src → $dst ($(Format-Bytes $a.Bytes)) …"
     $null = robocopy $src $dst /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /MT:8 /NFL /NDL /NJH /NJS /NP
-    if ($LASTEXITCODE -ge 8) { cmd /c rd /s /q "`"$dst`"" | Out-Null; throw "Kopieren fehlgeschlagen (robocopy $LASTEXITCODE) – Original unverändert" }
+    if ($LASTEXITCODE -ge 8) { Remove-OrdnerBaum $dst; throw "Kopieren fehlgeschlagen (robocopy $LASTEXITCODE) – Original unverändert" }
     $b = Get-DirStats $dst
-    if ($b.Files -lt $a.Files -or $b.Bytes -lt $a.Bytes) { cmd /c rd /s /q "`"$dst`"" | Out-Null; throw "Kopie unvollständig ($($b.Files)/$($a.Files) Dateien) – Original unverändert" }
+    if ($b.Files -lt $a.Files -or $b.Bytes -lt $a.Bytes) { Remove-OrdnerBaum $dst; throw "Kopie unvollständig ($($b.Files)/$($a.Files) Dateien) – Original unverändert" }
     $old = "$src.pcopt-alt"
     try { Rename-Item -LiteralPath $src -NewName (Split-Path $old -Leaf) -ErrorAction Stop }
-    catch { cmd /c rd /s /q "`"$dst`"" | Out-Null; throw 'Ordner wird gerade benutzt (Launcher/Update?) – Original unverändert' }
+    catch { Remove-OrdnerBaum $dst; throw 'Ordner wird gerade benutzt (Launcher/Update?) – Original unverändert' }
     try { New-Item -ItemType Junction -Path $src -Target $dst -ErrorAction Stop | Out-Null }
     catch { Rename-Item -LiteralPath $old -NewName (Split-Path $src -Leaf); throw "Verknüpfung nicht möglich: $($_.Exception.Message)" }
-    cmd /c rd /s /q "`"$old`"" | Out-Null
+    Remove-OrdnerBaum $old
     $Sync.Freed += $a.Bytes
     Add-Undo @{ kind = 'junction'; label = "»$(Split-Path $src -Leaf)« nach $root verschoben"; path = $src; name = $dst }
     Set-FixInfo -From $src -To $dst
@@ -699,6 +737,7 @@ function Move-GameFolder([string]$Arg) {
 }
 
 function Undo-GameMove([string]$Link, [string]$Target) {
+    if (-not (Test-LoeschPfadErlaubt $Target)) { throw "Unsicherer Pfad – nichts geändert: $Target" }   # wird später mit rd gelöscht
     $it = Get-Item -LiteralPath $Link -Force -ErrorAction Stop
     if (-not ($it.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Am alten Ort liegt keine Verknüpfung mehr' }
     $a = Get-DirStats $Target
@@ -708,5 +747,5 @@ function Undo-GameMove([string]$Link, [string]$Target) {
     if ($LASTEXITCODE -ge 8) { throw "Zurückkopieren fehlgeschlagen (robocopy $LASTEXITCODE) – Daten liegen weiter in $Target" }
     $b = Get-DirStats $Link
     if ($b.Files -lt $a.Files) { throw "Kopie unvollständig – Daten liegen weiter in $Target" }
-    cmd /c rd /s /q "`"$Target`"" | Out-Null
+    Remove-OrdnerBaum $Target
 }

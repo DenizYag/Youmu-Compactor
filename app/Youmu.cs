@@ -41,7 +41,7 @@ static class YoumuArt
         var list = new List<Pose>();
         try
         {
-            var own = Path.Combine(AppPaths.WorkDir, "mascot.png");
+            var own = Path.Combine(AppPaths.BilderDir, "mascot.png");
             var main = File.Exists(own) ? FromBytes(File.ReadAllBytes(own)) : Resource("assets\\youmu.png");
             if (main != null) list.Add(new Pose { Img = main, Name = "youmu", Body = new Rectangle(0, 0, main.Width, main.Height), Head = Rel(main, HeadRel), Face = Rel(main, FaceRel) });
         }
@@ -66,7 +66,7 @@ static class YoumuArt
             catch { }
         try
         {
-            var dir = Path.Combine(AppPaths.WorkDir, "figuren");
+            var dir = Path.Combine(AppPaths.BilderDir, "figuren");
             if (Directory.Exists(dir))
                 foreach (var f in Directory.GetFiles(dir, "*.png").OrderBy(f => f).Take(8))
                 {

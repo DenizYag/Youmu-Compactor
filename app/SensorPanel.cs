@@ -72,16 +72,24 @@ public class SensorPanel : UserControl
 
     async void InstallCoreTemp()
     {
+        // Core Temp ist Fremdsoftware mit eigener Lizenz; ohne ausdrückliche Zustimmung wird nichts installiert.
+        if (!NeonDialog.Ask(FindForm()!, "Core Temp installieren?",
+            "Für die CPU-Temperatur wird das Programm »Core Temp« von Alcpu installiert (Quelle: winget, Paket ALCPU.CoreTemp).\n\nFür Core Temp gelten die Lizenzbedingungen des Herstellers. Mit »Installieren« stimmst du ihnen zu; nachlesen kannst du sie auf alcpu.com/CoreTemp.",
+            "Installieren", "Abbrechen")) return;
         btnInstall.Enabled = false; btnInstall.Text = "Installiere …";
+        string fehler = null;
         try
         {
             var psi = new ProcessStartInfo("winget", "install --id ALCPU.CoreTemp -e --silent --accept-package-agreements --accept-source-agreements") { UseShellExecute = false, CreateNoWindow = true };
             using var p = Process.Start(psi)!;
             await p.WaitForExitAsync();
-            SensorHost.EnsureAsync();
+            if (p.ExitCode == 0) SensorHost.EnsureAsync();
+            else fehler = $"winget meldet Fehlercode {p.ExitCode}.";
         }
-        catch { }
+        catch (Exception ex) { Protokoll.Fehler("SensorPanel.InstallCoreTemp", ex); fehler = "winget konnte nicht gestartet werden."; }
         btnInstall.Text = "Core Temp installieren"; btnInstall.Enabled = true;
+        if (fehler != null)
+            NeonDialog.Ask(FindForm()!, "Installation fehlgeschlagen", fehler + "\n\nCore Temp wurde nicht installiert. Prüfe die Internetverbindung und probiere es erneut, oder installiere Core Temp von Hand von alcpu.com/CoreTemp.", "OK", "Schließen", Theme.Red);
     }
 
     // ---------------------------------------------------------------- Messen
@@ -99,7 +107,7 @@ public class SensorPanel : UserControl
         if (!Visible && stressCts == null) return;
 
         List<SensorValue> sv;
-        try { sv = Sensors.Read(); } catch { sv = new(); }
+        try { sv = Sensors.Read(); } catch (Exception ex) { Protokoll.Fehler("SensorPanel.Tick", ex); sv = new(); }
         var src = sv.Select(s => s.Source).Distinct().ToList();
         var t = Sensors.Find(sv, "cputemp");
         lblSource.Text = t != null ? "Quelle: " + string.Join(", ", src) + " · nvidia-smi · Windows"
@@ -108,6 +116,7 @@ public class SensorPanel : UserControl
                 "needadmin" => "CPU-Temperatur braucht Adminrechte",
                 "missing" => "Für die CPU-Temperatur fehlt Core Temp",
                 "" => "Temperaturquelle wird gestartet …",
+                "failed" => "Core Temp lief nicht an – CPU-Temperatur nicht verfügbar. App neu starten oder Core Temp prüfen",
                 _ => "CPU-Temperatur nicht verfügbar"
             };
         lblSource.ForeColor = t != null ? Theme.Mute : Theme.Amber;
@@ -183,7 +192,7 @@ public class SensorPanel : UserControl
                 if (v.Length >= 7) res.Add(("Grafikspeicher gesamt", "MB", v[6], "total"));
             }
         }
-        catch { }
+        catch (Exception ex) { Protokoll.Fehler("SensorPanel.QueryGpu", ex); }
         gpu = res; gpuBusy = false;
     }
 
@@ -263,7 +272,7 @@ public class SensorPanel : UserControl
             var json = JsonSerializer.Serialize(new { time = DateTime.Now.ToString("s"), rating, summary = sb.ToString(), advice, maxTemp = temps.Count > 0 ? temps.Max(s => s.Temp) : (double?)null });
             File.WriteAllText(Path.Combine(workDir, "stress-last.json"), json, new UTF8Encoding(false));
         }
-        catch { }
+        catch (Exception ex) { Protokoll.Fehler("SensorPanel.SpeichereStress", ex); }
     }
 
     void LoadLastStress()
@@ -277,7 +286,7 @@ public class SensorPanel : UserControl
             var col = rating switch { "sehr gut" or "gut" => Theme.Lime, "akzeptabel" => Theme.Amber, "schlecht" => Theme.Red, _ => Theme.Mute };
             verdict.Set(rating.ToUpperInvariant(), col, r.GetProperty("summary").GetString(), $"{DateTime.Parse(r.GetProperty("time").GetString()!):dd.MM.yyyy HH:mm}  ·  {r.GetProperty("advice").GetString()}");
         }
-        catch { }
+        catch (Exception ex) { Protokoll.Fehler("SensorPanel.LoadLastStress", ex); }
     }
 
     protected override void Dispose(bool disposing) { stressCts?.Cancel(); timer.Dispose(); base.Dispose(disposing); }

@@ -122,12 +122,6 @@ function Test-Memory {
     if ($slow.Count) {
         Add-Finding hardware ram-xmp 'RAM läuft unter Nenntakt (XMP/EXPO aus)' 'low' ("Nenntakt {0} MT/s, aktuell {1} MT/s." -f $slow[0].Speed, $slow[0].ConfiguredClockSpeed) 'Im BIOS XMP/EXPO aktivieren – außer du hast es wegen Instabilität bewusst abgeschaltet.'
     }
-    if (@($mods | Select-Object -ExpandProperty PartNumber -Unique).Count -gt 1) {
-        Add-Finding hardware ram-mix 'Unterschiedliche RAM-Module gemischt' 'medium' (($mods | ForEach-Object PartNumber) -join ', ') 'Gemischte Kits sind oft instabil, besonders mit XMP. Gleiche Module verwenden.'
-    }
-    if ($mods.Count -eq 1 -and $total -ge 8GB) {
-        Add-Finding hardware ram-single 'Nur ein RAM-Modul (Single-Channel)' 'medium' '' 'Zwei gleiche Module (Dual-Channel) bringen in Spielen oft 10–30 % mehr Leistung.'
-    }
 
     $ev = Get-RecentEvents -Log System -Days 3650 -Provider 'Microsoft-Windows-MemoryDiagnostics-Results' -Max 1
     if ($ev.Count) {
@@ -147,7 +141,7 @@ function Test-Disks {
     $disks = @(Get-PhysicalDisk)
     foreach ($pd in $disks) {
         $rc = $null
-        try { $rc = $pd | Get-StorageReliabilityCounter -ErrorAction Stop } catch {}
+        try { $rc = $pd | Get-StorageReliabilityCounter -ErrorAction Stop } catch { Write-PcLog "checks.ps1 (Block 144): $($_.Exception.GetType().Name)" }
         $media = "$($pd.MediaType)"; if ($pd.BusType -eq 'NVMe') { $media = 'NVMe-SSD' } elseif ($media -eq 'Unspecified') { $media = "$($pd.BusType)" }
         $letters = (@(Get-Partition -DiskNumber $pd.DeviceId -ErrorAction SilentlyContinue | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter):" }) -join ' ')
         $name = "$($pd.FriendlyName) ($media, $letters)"
@@ -185,7 +179,7 @@ function Test-Disks {
     try {
         $fp = @(Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictStatus -ErrorAction Stop | Where-Object PredictFailure)
         if ($fp.Count) { Add-Finding hardware disk-predict 'SMART sagt Ausfall eines Laufwerks voraus!' 'critical' (($fp | ForEach-Object InstanceName) -join "`n") 'Sofort Backup machen und Laufwerk tauschen.' }
-    } catch {}
+    } catch { Write-PcLog "checks.ps1 (Block 182): $($_.Exception.GetType().Name)" }
 }
 
 function Test-Gpu {
@@ -207,11 +201,8 @@ function Test-Gpu {
                 $temp = [int]$v[1]; $sev = 'ok'; $rec = ''
                 if ($temp -ge 85) { $sev = 'high'; $rec = 'GPU sehr heiß – Lüfter, Staub, Gehäusebelüftung prüfen.' } elseif ($temp -ge 78) { $sev = 'low'; $rec = 'GPU recht warm im aktuellen Zustand.' }
                 Add-Finding hardware gpu-live ("GPU-Sensoren: {0} °C, Last {1} %, Lüfter {2} %" -f $v[1], $v[2], $v[3]) $sev ("Leistung {0} W, VRAM {1}/{2} MB, PCIe x{3} (max x{4})" -f $v[4], $v[8], $v[9], $v[6], $v[7]) $rec
-                if ([int]$v[6] -lt [int]$v[7]) {
-                    Add-Finding hardware gpu-pcie ("Grafikkarte läuft nur mit PCIe x{0} statt x{1}" -f $v[6], $v[7]) 'medium' '' 'Karte sitzt evtl. im falschen Slot oder nicht richtig. Im obersten x16-Slot einbauen, Kontakte prüfen.'
-                }
             }
-        } catch {}
+        } catch { Write-PcLog "checks.ps1 (Block 205): $($_.Exception.GetType().Name)" }
     }
 }
 
@@ -255,7 +246,7 @@ function Test-Battery {
         $pct = [math]::Round($f / $d * 100)
         $sev = 'ok'; if ($pct -lt 50) { $sev = 'high' } elseif ($pct -lt 70) { $sev = 'medium' }
         Add-Finding hardware battery "Akku-Gesundheit: $pct %" $sev "Volle Ladung $f mWh von ursprünglich $d mWh" $(if ($sev -ne 'ok') { 'Akku tauschen lassen.' })
-    } catch {}
+    } catch { Write-PcLog "checks.ps1 (Block 249): $($_.Exception.GetType().Name)" }
 }
 
 # ================================================================ SPEICHER
@@ -390,7 +381,7 @@ function Test-Cleanup {
     foreach ($t in Get-CleanTargets) {
         $paths = Resolve-Paths $t.paths
         $b = [int64]0; $n = 0
-        if ($t.files) { foreach ($p in $paths) { try { $b += (Get-Item -LiteralPath $p -Force).Length; $n++ } catch {} }; $paths = @() }
+        if ($t.files) { foreach ($p in $paths) { try { $b += (Get-Item -LiteralPath $p -Force).Length; $n++ } catch { Write-PcLog "checks.ps1 (Block 384): $($_.Exception.GetType().Name)" } }; $paths = @() }
         foreach ($p in $paths) {
             $flt = '*'; if ($t.filter) { $flt = $t.filter }
             $age = 0; if ($t.age) { $age = $t.age }
@@ -417,7 +408,7 @@ function Test-Cleanup {
             Add-Finding cleanup recycle ("Papierkorb: {0} Elemente, {1}" -f $items.Count, (Format-Bytes $rb)) $sev '' 'Vorher kurz reinschauen – danach ist es endgültig weg.' @(New-Fix 'recycle-empty' 'Papierkorb endgültig leeren' -Risk medium -Confirm -Note 'Nicht rückgängig zu machen.') $rb
             $all += $rb
         }
-    } catch {}
+    } catch { Write-PcLog "checks.ps1 (Block 411): $($_.Exception.GetType().Name)" }
     # Ruhezustandsdatei
     $hib = Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled'
     if ($hib -eq 1 -and -not $Sync.System.laptop) {
@@ -493,7 +484,7 @@ function Test-Performance {
         $wu = $Sync.Data.Wu; $ps = $wu.PS; $h = $wu.H
         $limit = if (Test-ServicingBusy) { 30000 } else { 120000 }
         $rest = [Math]::Max(0, $limit - [int]$wu.T.ElapsedMilliseconds)
-        if (-not $h.AsyncWaitHandle.WaitOne($rest)) { try { $ps.BeginStop($null, $null) | Out-Null } catch {}; throw 'Windows Update antwortet nicht (vermutlich Neustart ausstehend oder Update läuft gerade).' }
+        if (-not $h.AsyncWaitHandle.WaitOne($rest)) { try { $ps.BeginStop($null, $null) | Out-Null } catch { Write-PcLog "checks.ps1 (Block 487): $($_.Exception.GetType().Name)" }; throw 'Windows Update antwortet nicht (vermutlich Neustart ausstehend oder Update läuft gerade).' }
         $ups = @($ps.EndInvoke($h))
         if ($ps.HadErrors -and -not $ups.Count) { $e = $ps.Streams.Error | Select-Object -First 1; $ps.Dispose(); throw "Windows-Update-Suche fehlgeschlagen: $e" }
         $ps.Dispose()
@@ -538,7 +529,7 @@ function Get-StartupItems {
         foreach ($i in @(Get-ChildItem -LiteralPath $f.Path -File -ErrorAction SilentlyContinue | Where-Object Name -ne 'desktop.ini')) {
             $ap = Get-RegValue $f.Appr $i.Name
             $cmd = $i.FullName
-            if ($i.Extension -eq '.lnk') { try { $cmd = (New-Object -ComObject WScript.Shell).CreateShortcut($i.FullName).TargetPath } catch {} }
+            if ($i.Extension -eq '.lnk') { try { $cmd = (New-Object -ComObject WScript.Shell).CreateShortcut($i.FullName).TargetPath } catch { Write-PcLog "checks.ps1 (Block 532): $($_.Exception.GetType().Name)" } }
             $out.Add([pscustomobject]@{ Name = $i.Name; Cmd = $cmd; Scope = $f.Scope; Enabled = -not ($ap -and ($ap[0] -band 1)) })
         }
     }
@@ -629,7 +620,7 @@ function Test-Security {
                 $names = @(Get-MpThreat -ErrorAction SilentlyContinue | ForEach-Object ThreatName)
                 Add-Finding security threats "$($thr.Count) Bedrohung(en) in 60 Tagen erkannt" 'high' ($names -join "`n") 'In Windows-Sicherheit → Schutzverlauf prüfen, ob alles entfernt wurde.' @(New-Fix 'open:windowsdefender://threat' 'Schutzverlauf öffnen')
             }
-        } catch {}
+        } catch { Write-PcLog "checks.ps1 (Block 623): $($_.Exception.GetType().Name)" }
         if ($script:IsAdmin) {
             $pref = Get-MpPreference
             $ex = @($pref.ExclusionPath) + @($pref.ExclusionProcess) | Where-Object { $_ -and $_ -notmatch 'N/A' }
@@ -650,15 +641,15 @@ function Test-Security {
 
     if ($script:IsAdmin) {
         try { $sb = Confirm-SecureBootUEFI -ErrorAction Stop; if ($sb) { Add-Finding security secureboot 'Secure Boot aktiv' 'ok' } else { Add-Finding security secureboot 'Secure Boot ist aus' 'low' '' 'Im BIOS einschalten (schützt vor Bootkits, manche Anti-Cheats verlangen es).' } } catch { Add-Finding security secureboot 'Secure Boot nicht verfügbar (Legacy-BIOS)' 'low' '' 'UEFI-Modus empfohlen.' }
-        try { $tpm = Get-Tpm -ErrorAction Stop; if ($tpm.TpmReady) { Add-Finding security tpm 'TPM aktiv' 'ok' } else { Add-Finding security tpm 'TPM nicht bereit' 'low' '' 'Im BIOS fTPM/PTT einschalten.' } } catch {}
+        try { $tpm = Get-Tpm -ErrorAction Stop; if ($tpm.TpmReady) { Add-Finding security tpm 'TPM aktiv' 'ok' } else { Add-Finding security tpm 'TPM nicht bereit' 'low' '' 'Im BIOS fTPM/PTT einschalten.' } } catch { Write-PcLog "checks.ps1 (Block 644): $($_.Exception.GetType().Name)" }
         try {
             $smb = Get-SmbServerConfiguration -ErrorAction Stop
             if ($smb.EnableSMB1Protocol) { Add-Finding security smb1 'Veraltetes SMBv1 ist aktiv' 'high' 'Einfallstor für Würmer (WannaCry).' 'Abschalten.' @(New-Fix 'smb1-off' 'SMBv1 abschalten' -Admin) }
-        } catch {}
+        } catch { Write-PcLog "checks.ps1 (Block 648): $($_.Exception.GetType().Name)" }
         try {
             $bl = @(Get-BitLockerVolume -ErrorAction Stop | Where-Object { $_.VolumeType -eq 'OperatingSystem' })
-            if ($bl.Count) { Add-Finding security bitlocker ("BitLocker auf C:: {0}" -f $bl[0].ProtectionStatus) 'info' '' $(if ("$($bl[0].ProtectionStatus)" -eq 'Off') { 'Optional: Laufwerk verschlüsseln, falls der PC gestohlen werden könnte. Wiederherstellungsschlüssel sicher aufbewahren!' }) }
-        } catch {}
+            if ($bl.Count) { Add-Finding security bitlocker ("BitLocker auf {1}: {0}" -f $bl[0].ProtectionStatus, $env:SystemDrive.TrimEnd(':')) 'info' '' $(if ("$($bl[0].ProtectionStatus)" -eq 'Off') { 'Optional: Laufwerk verschlüsseln, falls der PC gestohlen werden könnte. Wiederherstellungsschlüssel sicher aufbewahren!' }) }
+        } catch { Write-PcLog "checks.ps1 (Block 652): $($_.Exception.GetType().Name)" }
     }
     $guest = Get-LocalUser -ErrorAction SilentlyContinue | Where-Object { $_.SID -like '*-501' -and $_.Enabled }
     if ($guest) { Add-Finding security guest 'Gastkonto ist aktiv' 'medium' '' 'Gastkonto deaktivieren.' @(New-Fix 'guest-off' 'Gastkonto deaktivieren' -Admin) }
@@ -706,7 +697,7 @@ function Test-Network {
     }
     $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object ServerAddresses | ForEach-Object ServerAddresses | Select-Object -Unique)
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    try { Clear-DnsClientCache -ErrorAction SilentlyContinue; $null = Resolve-DnsName ("example-{0}.com" -f (Get-Random)) -ErrorAction SilentlyContinue -DnsOnly } catch {}
+    try { $null = Resolve-DnsName ("example-{0}.com" -f (Get-Random)) -ErrorAction SilentlyContinue -DnsOnly } catch { Write-PcLog "checks.ps1 (Block 700): $($_.Exception.GetType().Name)" }
     $ms = $sw.ElapsedMilliseconds
     $sev = 'ok'; if ($ms -gt 300) { $sev = 'low' }
     Add-Finding network dns "DNS-Antwortzeit: $ms ms" $sev ("DNS-Server: " + ($dns -join ', ')) $(if ($sev -ne 'ok') { 'Schnelleren DNS nutzen (z. B. 1.1.1.1 oder 9.9.9.9).' }) @(New-Fix 'dns-flush' 'DNS-Cache leeren'), (New-Fix 'net-reset' 'Netzwerk komplett zurücksetzen' -Admin -Risk medium -Confirm -Note 'Setzt Winsock/TCP-IP zurück, Neustart nötig. Nur bei echten Verbindungsproblemen.')
@@ -761,7 +752,7 @@ function Test-Stability {
             $sev = 'ok'; if ($v -lt 3) { $sev = 'high' } elseif ($v -lt 6) { $sev = 'medium' } elseif ($v -lt 8) { $sev = 'low' }
             Add-Finding stability reliability "Windows-Zuverlässigkeitsindex: $v von 10" $sev '' 'Details im Zuverlässigkeitsverlauf.' @(New-Fix 'run:perfmon /rel' 'Zuverlässigkeitsverlauf öffnen')
         }
-    } catch {}
+    } catch { Write-PcLog "checks.ps1 (Block 755): $($_.Exception.GetType().Name)" }
     $crash = Get-RecentEvents -Log Application -Days 14 -Ids 1000 -Provider 'Application Error'
     if ($crash.Count) {
         $g = $crash | Group-Object { $_.Properties[0].Value } | Sort-Object Count -Descending
@@ -800,7 +791,7 @@ function Test-Stability {
     # Wiederherstellungspunkte
     if ($script:IsAdmin) {
         $rp = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue)
-        if (-not $rp.Count) { Add-Finding stability restore 'Keine Wiederherstellungspunkte' 'medium' '' 'Computerschutz für C: einschalten – rettet dich nach kaputten Treibern/Updates.' @(New-Fix 'restore-enable' 'Computerschutz einschalten + Punkt erstellen' -Admin) }
+        if (-not $rp.Count) { Add-Finding stability restore 'Keine Wiederherstellungspunkte' 'medium' '' "Computerschutz für $env:SystemDrive einschalten – rettet dich nach kaputten Treibern/Updates." @(New-Fix 'restore-enable' 'Computerschutz einschalten + Punkt erstellen' -Admin) }
         else { Add-Finding stability restore ("{0} Wiederherstellungspunkte, neuester vom {1:dd.MM.yyyy}" -f $rp.Count, ($rp | Sort-Object SequenceNumber | Select-Object -Last 1).ConvertToDateTime(($rp | Sort-Object SequenceNumber | Select-Object -Last 1).CreationTime)) 'ok' '' '' @(New-Fix 'restore-point' 'Jetzt Wiederherstellungspunkt erstellen' -Admin) }
     }
 }
@@ -871,7 +862,7 @@ function New-StepWorker {
     $files = 'common.ps1', 'checks.ps1', 'layout.ps1', 'settings.ps1', 'debloat.ps1', 'hwdeep.ps1', 'fixes.ps1', 'plain.ps1'
     [void]$ps.AddScript('param($d, $f) $ErrorActionPreference = ''Continue''; $ProgressPreference = ''SilentlyContinue''; foreach ($x in $f) { . (Join-Path $d $x) }').AddArgument($Sync.EngineDir).AddArgument($files)
     $h = $ps.BeginInvoke()
-    if (-not $h.AsyncWaitHandle.WaitOne(60000)) { try { [void]$ps.BeginStop($null, $null) } catch {}; throw 'Engine-Dateien ließen sich nicht laden' }
+    if (-not $h.AsyncWaitHandle.WaitOne(60000)) { try { [void]$ps.BeginStop($null, $null) } catch { Write-PcLog "checks.ps1 (Block 865): $($_.Exception.GetType().Name)" }; throw 'Engine-Dateien ließen sich nicht laden' }
     [void]$ps.EndInvoke($h); $ps.Dispose()
     @{ Runspace = $rs }
 }
@@ -912,7 +903,7 @@ function Invoke-StepWorker($W, [scriptblock]$Step, [int]$Seconds, [int]$Index = 
     $t0 = Get-Date
     $flag = if ($Sync.Root) { Join-Path $Sync.Root 'skip.flag' } else { $null }
     $svcPids = @()
-    if ($Servicing) { try { $svcPids = @(Get-CimInstance Win32_Service -Filter "Name='wuauserv' OR Name='UsoSvc' OR Name='BITS'" -OperationTimeoutSec 8 -ErrorAction Stop | Where-Object { $_.ProcessId } | ForEach-Object { [int]$_.ProcessId }) } catch {} }
+    if ($Servicing) { try { $svcPids = @(Get-CimInstance Win32_Service -Filter "Name='wuauserv' OR Name='UsoSvc' OR Name='BITS'" -OperationTimeoutSec 8 -ErrorAction Stop | Where-Object { $_.ProcessId } | ForEach-Object { [int]$_.ProcessId }) } catch { Write-PcLog "checks.ps1 (Block 906): $($_.Exception.GetType().Name)" } }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $h = $ps.BeginInvoke()
     $why = $null; $lastAct = 0.0; $prev = $null; $nextPoll = 5.0; $noteMin = 0; $idle = 0.0
@@ -921,7 +912,7 @@ function Invoke-StepWorker($W, [scriptblock]$Step, [int]$Seconds, [int]$Index = 
         if ($el -ge $Seconds) { $why = 'timeout'; break }
         if ($flag -and [IO.File]::Exists($flag)) {
             $c = try { [IO.File]::ReadAllText($flag).Trim() } catch { '' }
-            try { [IO.File]::Delete($flag) } catch {}
+            try { [IO.File]::Delete($flag) } catch { Write-PcLog "checks.ps1 (Block 915): $($_.Exception.GetType().Name)" }
             if ($c -eq '' -or $c -eq "$Index") { $why = 'user'; break }   # andere Zahl = veraltet, nur entfernen
         }
         if ($IdleSec -gt 0 -and $el -ge $nextPoll) {
@@ -945,13 +936,13 @@ function Invoke-StepWorker($W, [scriptblock]$Step, [int]$Seconds, [int]$Index = 
         }
     }
     if ($why) {
-        try { [void]$ps.BeginStop($null, $null) } catch {}
+        try { [void]$ps.BeginStop($null, $null) } catch { Write-PcLog "checks.ps1 (Block 939): $($_.Exception.GetType().Name)" }
         # Unterprozesse dieses Schritts (dism, winget, Installer …) mitbeenden, sonst laufen sie weiter
         try {
             foreach ($c in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$PID" -OperationTimeoutSec 10 -ErrorAction Stop | Where-Object { $_.CreationDate -ge $t0.AddSeconds(-1) })) {
                 & taskkill.exe /T /F /PID $c.ProcessId 2>$null | Out-Null
             }
-        } catch {}
+        } catch { Write-PcLog "checks.ps1 (Block 945): $($_.Exception.GetType().Name)" }
         return @{ TimedOut = ($why -eq 'timeout'); Skipped = $(if ($why -ne 'timeout') { $why } else { $null }); IdleSec = [int]$idle; Error = $null }
     }
     $err = $null
@@ -1044,7 +1035,7 @@ function Invoke-FullScan {
         Write-PcLog ('{0} – {1:N1} s' -f $short, $sw.Elapsed.TotalSeconds)
     }
     $Sync.CurStep = -1
-    if ($worker) { try { $worker.Runspace.Dispose() } catch {} }
+    if ($worker) { try { $worker.Runspace.Dispose() } catch { Write-PcLog "checks.ps1 (Block 1038): $($_.Exception.GetType().Name)" } }
     try { Set-SimpleView } catch { Write-PcLog "Klartext-Schicht: $($_.Exception.Message)" }
     $scores = Get-Scores
     $report = [ordered]@{ time = (Get-Date).ToString('s'); duration = [int]((Get-Date) - $start).TotalSeconds; admin = [bool]$script:IsAdmin; system = $Sync.System; scores = $scores; groups = $Sync.GroupText; findings = @($Sync.Findings) }
@@ -1053,7 +1044,7 @@ function Invoke-FullScan {
         $dir = Join-Path $Sync.Root 'reports'
         if (-not (Test-Path $dir)) { New-Item -ItemType Directory $dir | Out-Null }
         $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $dir ('scan-{0:yyyyMMdd-HHmmss}.json' -f (Get-Date))) -Encoding UTF8
-    } catch {}
+    } catch { Write-PcLog "checks.ps1 (Block 1047): $($_.Exception.GetType().Name)" }
     Set-ScanProgress 100 'Fertig'
     Write-PcLog ("Scan fertig: {0} Funde, Gesamtnote {1}/100" -f $Sync.Findings.Count, $scores.overall)
     $Sync.State = 'done'

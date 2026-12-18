@@ -20,7 +20,13 @@
     <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
     <PathMap>$(MSBuildProjectDirectory)=.</PathMap>
     <Version>3.0.0</Version>
+    <!-- Version ist die einzige Quelle: Datei-, Produkt- und Assemblyversion der exe folgen ihr -->
     <Product>Youmu Compactor</Product>
+    <Title>Youmu Compactor</Title>
+    <Company>DenizYag</Company>
+    <Authors>DenizYag</Authors>
+    <Copyright>Copyright (c) DenizYag</Copyright>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <NoWarn>$(NoWarn);WFO5001;WFO1000</NoWarn>
   </PropertyGroup>
 
