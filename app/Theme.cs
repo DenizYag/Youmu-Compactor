@@ -333,7 +333,7 @@ class NeonButton : Control
             using var gf = Theme.Icon(11f);
             var gs = TextRenderer.MeasureText(Glyph, gf);
             // Schrift verkleinern, bis Symbol + Text mit Rand in den Knopf passen (sonst ragt der Text rechts hinaus)
-            var font = Font; Font? small = null;
+            var font = Font; Font small = null;
             var ts = TextRenderer.MeasureText(Text, font, Size.Empty, TextFormatFlags.NoPadding);
             while (gs.Width + ts.Width + 6 > r.Width - 14 && font.Size > 7.5f)
             {

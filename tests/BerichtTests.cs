@@ -8,7 +8,7 @@ public class UmsetzBerichtTests
     static FixOutcome Aus(string zustand, string titel = "Schritt", string id = "x", string msg = "", string url = "", string von = "", string nach = "") =>
         new() { Id = id, Title = titel, State = zustand, Msg = msg, Url = url, From = von, To = nach };
 
-    static string Text(bool komplett, params FixOutcome[] a) => ReportDialog.Text(a.ToList(), komplett);
+    static string Text(bool komplett, params FixOutcome[] a) => ReportDialog.BerichtText(a.ToList(), komplett);
 
     [Fact]
     public void Kopf_nennt_Programm_und_Datum() => Assert.Contains("Youmu Compactor – Umsetzen am " + DateTime.Now.ToString("dd.MM.yyyy"), Text(true));

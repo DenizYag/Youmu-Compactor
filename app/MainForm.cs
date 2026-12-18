@@ -666,7 +666,7 @@ public partial class MainForm : Form
         {
             var dir = Path.Combine(WorkDir, "reports"); Directory.CreateDirectory(dir);
             var file = Path.Combine(dir, $"umsetzen-{DateTime.Now:yyyy-MM-dd-HHmmss}.txt");
-            File.WriteAllText(file, ReportDialog.Text(outs, complete), new UTF8Encoding(true));
+            File.WriteAllText(file, ReportDialog.BerichtText(outs, complete), new UTF8Encoding(true));
             return file;
         }
         catch (Exception ex) { txtLog.AppendText("Bericht nicht gespeichert: " + ex.Message + "\r\n"); return ""; }

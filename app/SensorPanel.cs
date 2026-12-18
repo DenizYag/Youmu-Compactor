@@ -301,9 +301,9 @@ public class SensorPanel : UserControl
         {
             var g = e.Graphics; Deco.Backdrop(g, this); Theme.Hq(g);
             float w = (Width - 14 * 3) / 4f;
-            using var nf = Theme.Ui(8f, FontStyle.Bold);
+            using var nf = Theme.Ui(9f, FontStyle.Bold);
             using var vf = Theme.Display(26f);
-            using var sf = Theme.Ui(8.5f);
+            using var sf = Theme.Ui(9f);
             for (int i = 0; i < 4; i++)
             {
                 var (n, val, c, sub, frac) = v[i];
@@ -332,7 +332,7 @@ public class SensorPanel : UserControl
             bool av = Width > 360;
             if (av) { YoumuArt.Avatar(g, new RectangleF(Width - 92, 18, 68, 68), col == Theme.Dim ? Theme.Cyan : col); Deco.Sparkle(g, new PointF(Width - 98, 24), 3f, Theme.Magenta, 190); }
             int tw = Width - 36 - (av ? 100 : 0);
-            using var lf = Theme.Ui(8f, FontStyle.Bold);
+            using var lf = Theme.Ui(9f, FontStyle.Bold);
             Txt.Draw(g, "KÜHLUNG UNTER VOLLLAST", lf, new Point(18, 14), Theme.Mute);
             using var hf = Theme.Display(24f);
             Theme.GlowText(g, head, hf, col, new PointF(18, 36), 7);
@@ -352,8 +352,8 @@ public class SensorPanel : UserControl
             var g = e.Graphics; Deco.Backdrop(g, this); Theme.Hq(g);
             var card = new RectangleF(0.5f, 0.5f, Width - 2, Height - 2);
             Theme.Glass(g, card, 12, Theme.Mute);
-            using var f = Theme.Ui(8f);
-            using var lf = Theme.Ui(8f, FontStyle.Bold);
+            using var f = Theme.Ui(9f);
+            using var lf = Theme.Ui(9f, FontStyle.Bold);
             Txt.Draw(g, "TEMPERATUR", lf, new Point(18, 14), Theme.Magenta);
             Txt.Draw(g, "LAST", lf, new Point(110, 14), Theme.Cyan);
             var r = new Rectangle(52, 44, Width - 100, Height - 80);

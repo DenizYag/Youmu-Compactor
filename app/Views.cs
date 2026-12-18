@@ -399,7 +399,7 @@ class ReportDialog : Form
     }
 
     /// Zusammenfassung als Klartext (für reports\umsetzen-*.txt).
-    public static string Text(List<FixOutcome> outs, bool complete)
+    public static string BerichtText(List<FixOutcome> outs, bool complete)
     {
         var sb = new System.Text.StringBuilder();
         sb.AppendLine($"Youmu Compactor – Umsetzen am {DateTime.Now:dd.MM.yyyy HH:mm}");

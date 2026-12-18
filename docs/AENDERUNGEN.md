@@ -1,6 +1,6 @@
 # Änderungen
 
-## 3.1.0 (in Arbeit)
+## 3.1.0 (18.12.2026)
 
 Sicherheit
 - Der Arbeitsordner liegt mit Administratorrechten unter `%ProgramData%\YoumuCompactor\<Benutzer-Kennung>`, nur Administratoren dürfen dort schreiben. Ohne Administrator bleibt es `%LOCALAPPDATA%\YoumuCompactor`.
@@ -16,8 +16,13 @@ Bedienung
 - Tastaturbedienung für Knöpfe, Aufgabenliste und Fensterknöpfe, Esc schließt Fragen.
 - Abbrechen fragt nach: Ein Scan endet sofort, Erledigen und Rückgängig stoppen nach dem laufenden Schritt (zweiter Klick: sofort). Erledigte Schritte bleiben erhalten.
 
+Fehler und Anzeige
+- Fehler bleiben stehen, bis sie behoben sind, mit Knopf zum Protokoll. Fehler der Engine und das Ergebnis von sfc werden angezeigt.
+- Die winget-Ausgabe wird robuster gelesen (deutsche Spaltenköpfe, Namen in anderen Schriften).
+- Dialoge und Schrift passen sich kleinen Bildschirmen und der Skalierung an, nichts überlappt mehr. Animationen pausieren, solange das Fenster minimiert ist.
+- Startbild ohne Scan: Die Sprechblase mit dem Willkommenstext sitzt jetzt in ihrer Karte statt daneben. Die kleinsten Schriften sind auf 9 pt angehoben.
+- Knopf „Anleitung“ oben rechts und `Version: 3.1.0` unten rechts.
+
 Verteilung
 - Die exe liegt nicht mehr im Repository, sondern als Datei unter GitHub Releases.
 - Neu: Anleitung (`app\Anleitung.html`, in die exe eingebettet), Datenschutz- und Netzhinweise in der README, Testprojekt `tests`.
-
-Der Knopf „Anleitung“ in der App und die Versionsnummer 3.1.0 folgen mit dem Abschluss.

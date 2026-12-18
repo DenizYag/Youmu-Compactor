@@ -162,7 +162,7 @@ class TitleBar : Control
         float x = 62 + w + Theme.Measure(g, "COMPACTOR", f2).Width + 14;
         if (!string.IsNullOrEmpty(Badge))
         {
-            using var bf = Theme.Ui(7.5f, FontStyle.Bold);
+            using var bf = Theme.Ui(9f, FontStyle.Bold);
             var bs = TextRenderer.MeasureText(Badge, bf);
             var br = new RectangleF(x, 16, bs.Width + 10, 18);
             using var bp = Theme.Round(br, 9);

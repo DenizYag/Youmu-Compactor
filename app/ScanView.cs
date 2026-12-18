@@ -268,7 +268,7 @@ class ScanView : Control, Deco.IBackdrop
     // ---------------------------------------------------------------- Layout der Karten
     const int Head = 150, RowH = 30, DetH = 15, CardHead = 46, Gap = 16;
     // Fehlergründe fertiger Schritte werden vollständig umgebrochen (nie »…«), laufende Zwischenstände bleiben einzeilig
-    static readonly Font DetF = Theme.Ui(8f);
+    static readonly Font DetF = Theme.Ui(9f);
     const TextFormatFlags DetWrap = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix;
     static int DetHOf(ScanStep s, float cardW)
     {
@@ -353,7 +353,7 @@ class ScanView : Control, Deco.IBackdrop
         var ptxt = $"{(int)Math.Floor(pct * 100)}%";
         Theme.GlowText(g, ptxt, big, Running ? Theme.Cyan : Theme.Lime, new PointF(26, 14), 8);
         float px = 34 + Theme.Measure(g, ptxt, big).Width + 22;
-        using var lab = Theme.Ui(8f, FontStyle.Bold);
+        using var lab = Theme.Ui(9f, FontStyle.Bold);
         using var val = Theme.Ui(13f, FontStyle.Bold);
         var elapsed = (DateTime.Now - Start).TotalSeconds;
         int doneN = Steps.Count(s => s.Done);
@@ -557,7 +557,7 @@ class ScanView : Control, Deco.IBackdrop
         bool active = idx.Any(i => Steps[i].State == 1), allDone = idx.All(i => Steps[i].Done);
         Theme.Glass(g, r, 12, active ? Theme.Cyan : allDone ? Theme.Lime : Theme.Mute, active);
         using var hf = Theme.Display(10.5f);
-        using var cf = Theme.Ui(8.5f, FontStyle.Bold);
+        using var cf = Theme.Ui(9f, FontStyle.Bold);
         var cnt = $"{idx.Count(i => Steps[i].Done)}/{idx.Count}";
         var cs = TextRenderer.MeasureText(cnt, cf);
         var title = grp.ToUpperInvariant();
@@ -569,8 +569,8 @@ class ScanView : Control, Deco.IBackdrop
 
         using var nf = Theme.Ui(9.5f);
         using var nfb = Theme.Ui(9.5f, FontStyle.Bold);
-        using var sf = Theme.Ui(8.5f);
-        using var df = Theme.Ui(8f);
+        using var sf = Theme.Ui(9f);
+        using var df = Theme.Ui(9f);
         float y = r.Y + CardHead;
         foreach (var i in idx)
         {

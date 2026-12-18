@@ -101,7 +101,7 @@ public class AbbruchTests
             new() { Id = "clean:temp", Title = "Temp", State = "ok" },
             new() { Id = "faststart-off", Title = "Schnellstart", State = "ok" },
         };
-        var t = ReportDialog.Text(outs, true);
+        var t = ReportDialog.BerichtText(outs, true);
         Assert.Contains("== HINWEIS (1) ==", t);
         Assert.Contains("Kein Wiederherstellungspunkt", t);
         Assert.Contains("2 von 2 erledigt.", t);

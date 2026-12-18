@@ -56,7 +56,7 @@ static class Program
 
     /// Daten des früheren Programmnamens (PCOptimizer) einmalig in den Ordner YoumuCompactor kopieren; der Fehler wird zurückgegeben,
     /// weil das Protokoll erst nach dem Sichern des Arbeitsordners schreiben darf.
-    static Exception? AlteDatenUebernehmen()
+    static Exception AlteDatenUebernehmen()
     {
         try
         {
@@ -74,7 +74,7 @@ static class Program
     }
 
     static int crashes;
-    static void ReportCrash(Exception? ex, bool canContinue)
+    static void ReportCrash(Exception ex, bool canContinue)
     {
         if (ex == null) return;
         try

@@ -914,13 +914,13 @@ class EmptyState : PaintedControl, Deco.IBackdrop
     public static void Scene(Graphics g, Rectangle area, string title, string body, Mascot.Mood mood)
     {
         int Width = area.Width, Height = area.Height;
-        var st = g.Save(); g.TranslateTransform(area.X, area.Y);
+        // Kein TranslateTransform: TextRenderer (Sprechblase, Titel) ignoriert ihn und säße sonst um area.X daneben.
         int figH = Math.Min(300, (int)(Height * 0.55));
         int bubbleW = Math.Min(440, Width - 120);
         var fig = YoumuArt.Figure(figH, true, Theme.Cyan, false, YoumuArt.PoseFor(mood, body), mood == Mascot.Mood.Worried ? Theme.A(Theme.Amber, 70) : default);
         int figW = fig != null ? fig.Width : 150;
         int total = figW + 30 + bubbleW;
-        float x0 = Math.Max(10, (Width - total) / 2f), cy = Height / 2f;
+        float x0 = area.X + Math.Max(10, (Width - total) / 2f), cy = area.Y + Height / 2f;
         using var tf = Theme.Display(16f);
         using var bf = Theme.Ui(10f);
         int bh = Deco.BubbleHeight(body, bubbleW, bf) + 30;
@@ -940,6 +940,5 @@ class EmptyState : PaintedControl, Deco.IBackdrop
         Theme.GlowText(g, title, tf, mood == Mascot.Mood.Worried ? Theme.Amber : Theme.Cyan, new PointF(br.X + 2, br.Y - 40), 5);
         Deco.Bubble(g, new RectangleF(br.X, br.Y, br.Width, bh - 30), body, mood == Mascot.Mood.Worried ? Theme.Amber : Theme.Cyan, 'L', bf);
         if (mood == Mascot.Mood.Happy) { Deco.Sparkle(g, new PointF(x0 + figW - 10, cy - 110), 4.5f, Theme.Cyan, 230); Deco.Sparkle(g, new PointF(x0 + figW + 8, cy - 86), 3f, Theme.Magenta, 210); }
-        g.Restore(st);
     }
 }

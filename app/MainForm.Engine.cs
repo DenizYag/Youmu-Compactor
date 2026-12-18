@@ -49,7 +49,7 @@ public partial class MainForm
     //  - der Schritt läuft länger als sein Limit + 300 s UND es kam seit über 5 min keine Zeile (auch kein @P), oder
     //  - es kam seit über 20 min gar keine Zeile.
     // Schritte ohne Limit (stepLimit = 0, z. B. Umzüge) überwacht der Wächter nicht.
-    System.Windows.Forms.Timer? watchdog;
+    System.Windows.Forms.Timer watchdog;
     DateTime stepSince = DateTime.Now, lastLine = DateTime.Now;
     int stepLimit = EngineZeile.StandardLimit;
 
@@ -61,7 +61,7 @@ public partial class MainForm
         watchdog.Start();
     }
 
-    void WatchdogTick(object? sender, EventArgs e)
+    void WatchdogTick(object sender, EventArgs e)
     {
         if (engine is not { HasExited: false } || !busy) { watchdog?.Stop(); return; }
         var now = DateTime.Now;
