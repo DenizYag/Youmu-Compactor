@@ -24,9 +24,11 @@ Nothing runs without your OK, and you can untick any item.
 
 While it works you get a time estimate that learns from real runs, progress in the taskbar, and a **Überspringen** button. If a step stops doing anything (Windows Update likes to do that), it gets skipped on its own. At the end there's a report with what failed and why.
 
-## Build
+## Download
 
-Needs Windows 10/11 and the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+Grab [`Youmu-Compactor.exe`](Youmu-Compactor.exe) from this repo and run it as admin. Needs Windows 10/11 and the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+
+## Build
 
 ```
 cd app
@@ -39,7 +41,7 @@ Reports and logs go to `%LOCALAPPDATA%\YoumuCompactor`.
 
 ### Mascot images
 
-The chibi art isn't in the repo because it belongs to its artists. The app works without it and shows crystal decorations instead. To add your own transparent PNGs:
+The chibi art source files aren't in the repo because they belong to their artists (the exe has them built in). A build from source works without them and shows crystal decorations instead. To add your own transparent PNGs:
 
 - before building: `app/assets/youmu.png`, optionally `youmu2.png`, `youmu-wow.png`, `youmu-hehe.png`, `youmu-yes.png`
 - without rebuilding: `%LOCALAPPDATA%\YoumuCompactor\mascot.png`, plus up to 8 more in `%LOCALAPPDATA%\YoumuCompactor\figuren\`
