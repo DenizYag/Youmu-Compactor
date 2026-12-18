@@ -26,7 +26,7 @@ The whole app works with the keyboard. While it works you get a time estimate th
 
 ## Download
 
-Download `Youmu-Compactor.exe` from the latest entry under [Releases](../../releases) and run it. Nothing to install, it works on any 64-bit Windows 10 or 11. It asks for admin rights on start.
+Download [`Youmu-Compactor.exe`](../../raw/main/Youmu-Compactor.exe) and run it. It's also under [Releases](../../releases). Nothing to install, it works on any 64-bit Windows 10 or 11. It asks for admin rights on start.
 
 Windows may show a SmartScreen warning because the exe isn't signed. Click **More info**, then **Run anyway**.
 
@@ -39,7 +39,7 @@ cd app
 dotnet publish -c Release -o ../dist
 ```
 
-The exe is not kept in the repo; publish it as a Release asset. The version comes from `<Version>` in `app/YoumuCompactor.csproj`.
+The ready-made exe sits in the repo root; after a change, replace it with the new build. The version comes from `<Version>` in `app/YoumuCompactor.csproj`.
 
 Run `dist/Youmu-Compactor.exe` as admin. Without admin some checks are skipped.
 

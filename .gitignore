@@ -1,7 +1,6 @@
 bin/
 obj/
 dist/
-Youmu-Compactor.exe
 *.user
 .vs/
 app/assets/youmu.png

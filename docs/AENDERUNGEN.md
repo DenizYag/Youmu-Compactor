@@ -24,5 +24,5 @@ Fehler und Anzeige
 - Knopf „Anleitung“ oben rechts und `Version: 3.1.0` unten rechts.
 
 Verteilung
-- Die exe liegt nicht mehr im Repository, sondern als Datei unter GitHub Releases.
+- Die fertige exe liegt im Hauptordner des Repositorys und zusätzlich unter GitHub Releases.
 - Neu: Anleitung (`app\Anleitung.html`, in die exe eingebettet), Datenschutz- und Netzhinweise in der README, Testprojekt `tests`.
