@@ -192,7 +192,7 @@ static class Theme
         lv.DrawColumnHeader += (_, e) =>
         {
             using var bg = new SolidBrush(Bg); e.Graphics.FillRectangle(bg, e.Bounds);
-            using var f = Ui(8f, FontStyle.Bold);
+            using var f = Ui(9f, FontStyle.Bold);
             Txt.Draw(e.Graphics, e.Header!.Text.ToUpperInvariant(), f, Rectangle.Inflate(e.Bounds, -10, 0), Mute, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
             using var pen = new Pen(Line); e.Graphics.DrawLine(pen, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
         };
@@ -366,12 +366,12 @@ class NeonDialog : Form
         Padding = new Padding(28, 24, 28, 22);
         var bodyFont = Theme.Ui(10f);
         var sz = TextRenderer.MeasureText(body, bodyFont, new Size(520, 0), TextFormatFlags.WordBreak);
-        Width = 600; Height = Math.Min(720, Math.Max(youmu != null ? 270 : 0, sz.Height + 170));
+        int sideW = youmu == null ? 0 : (YoumuArt.Has ? 150 : 96) + 24, artW = sideW - 24;   // Youmu links neben dem Text, 24 px Abstand zum Text
+        int wunschHoehe = Math.Min(720, Math.Max(youmu != null ? 270 : 0, sz.Height + 170));
+        Size = Mass.Begrenzen(new Size(600 + sideW, wunschHoehe), Mass.Arbeitsbereich(ActiveForm));   // Ask wird vom aktiven Fenster aus gerufen
+        bool rollt = sz.Height > 520 || Height < wunschHoehe;   // zu wenig Platz auf dem Bildschirm: Text rollt
         if (youmu != null)
         {
-            // Youmu links neben dem Text (Bild des Nutzers bzw. Kristalle ohne Bild)
-            int sideW = (YoumuArt.Has ? 150 : 96) + 24, artW = sideW - 24; // 24 px Abstand zum Text
-            Width += sideW;
             var side = new Panel { Dock = DockStyle.Left, Width = sideW, BackColor = Theme.Surface };
             side.Paint += (_, e) =>
             {
@@ -405,16 +405,16 @@ class NeonDialog : Form
             Deco.Leaf(g, new PointF(head.Width - 170, 14), 8, 30, Theme.LeafOrange, 150); Deco.Leaf(g, new PointF(head.Width - 196, 26), 6, -40, Theme.LeafRed, 120);
             Deco.Divider(g, 0, head.Width - 10, head.Height - 6, accent);
         };
-        var txt = new TextBox { Text = body.Replace("\r\n", "\n").Replace("\n", "\r\n"), Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = sz.Height > 520 ? ScrollBars.Vertical : ScrollBars.None, TabStop = sz.Height > 520 };   // langer Text: mit Tab erreichbar, damit er sich mit Pfeiltasten lesen lässt
+        var txt = new TextBox { Text = body.Replace("\r\n", "\n").Replace("\n", "\r\n"), Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = rollt ? ScrollBars.Vertical : ScrollBars.None, TabStop = rollt };   // langer Text: mit Tab erreichbar, damit er sich mit Pfeiltasten lesen lässt
         Theme.StyleText(txt, false); txt.ForeColor = Theme.Text; txt.Font = bodyFont;
         var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 46, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Surface, Padding = new Padding(0, 6, 0, 0) };
-        var by = new NeonButton(yes, true) { Width = Math.Max(130, TextRenderer.MeasureText(yes, Theme.Ui(9.5f, FontStyle.Bold)).Width + 40), Accent = accent, Margin = new Padding(10, 0, 0, 0) };
+        var by = new NeonButton(yes, true) { Width = Mass.KnopfBreite(yes), Accent = accent, Margin = new Padding(10, 0, 0, 0) };
         by.Click += (_, _) => { DialogResult = DialogResult.OK; Close(); };
         bar.Controls.Add(by);
         // Mit Auswahl ist »Abbrechen« der Standard: Enter bestätigt nie versehentlich (Abbruch, Neustart, Installation, Zurücksetzen).
         // Tab-Reihenfolge wie sichtbar (links »Abbrechen«, rechts die Bestätigung).
         NeonButton bn = null;
-        if (no != null) { bn = new NeonButton(no) { Width = 130, Margin = new Padding(0), TabIndex = 0 }; bn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); }; bar.Controls.Add(bn); }
+        if (no != null) { bn = new NeonButton(no) { Width = Mass.KnopfBreite(no), Margin = new Padding(0), TabIndex = 0 }; bn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); }; bar.Controls.Add(bn); }
         by.TabIndex = 1;
         var standard = bn ?? by;
         Controls.Add(txt); Controls.Add(bar); Controls.Add(head);
@@ -440,6 +440,26 @@ class NeonDialog : Form
         }
         using var p = new Pen(Theme.A(Theme.Cyan, 90)); g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
     }
+}
+
+/// Maße, die vom Bildschirm und vom Text abhängen: Dialoggröße begrenzen, Knopfbreite aus dem Text. Die Rechnung selbst ist rein (Tests: SkalierungTests).
+static class Mass
+{
+    const int DialogRand = 24;   // so viel Luft bleibt mindestens zwischen Dialog und Rand des Arbeitsbereichs
+
+    /// Wunschgröße, aber nie größer als der Arbeitsbereich abzüglich Rand (Taskleiste ist darin schon abgezogen).
+    public static Size Begrenzen(Size wunsch, Rectangle arbeitsbereich) =>
+        new(Math.Min(wunsch.Width, Math.Max(1, arbeitsbereich.Width - 2 * DialogRand)), Math.Min(wunsch.Height, Math.Max(1, arbeitsbereich.Height - 2 * DialogRand)));
+
+    /// Breite eines Dialogknopfs: Text plus je 20 px Rand, mindestens 130 px.
+    public static int KnopfBreite(int textBreite) => Math.Max(130, textBreite + 40);
+
+    /// Breite aus der Schrift des Knopfs (fett 9,5 pt wie NeonButton).
+    public static int KnopfBreite(string text) { using var f = Theme.Ui(9.5f, FontStyle.Bold); return KnopfBreite(TextRenderer.MeasureText(text, f).Width); }
+
+    /// Arbeitsbereich des Bildschirms, auf dem das Elternfenster liegt.
+    public static Rectangle Arbeitsbereich(IWin32Window owner) =>
+        (owner is { Handle: var h } && h != IntPtr.Zero ? Screen.FromHandle(h) : Screen.PrimaryScreen!).WorkingArea;
 }
 
 /// TextRenderer ohne »&«-Kürzel (sonst wird »Speicher & Laufwerke« zu »Speicher_Laufwerke«).

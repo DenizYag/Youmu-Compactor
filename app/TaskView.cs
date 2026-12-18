@@ -113,9 +113,9 @@ class TaskList : PaintedControl
         return rows;
     }
 
-    static readonly Font TitF = Theme.Ui(10.5f, FontStyle.Bold), WhyF = Theme.Ui(9f), BodyF = Theme.Ui(9.5f), HeadF = Theme.Ui(8f, FontStyle.Bold),
-        SecF = Theme.Ui(8.5f, FontStyle.Bold), SubF = Theme.Ui(8.5f), SizeF = Theme.Ui(9.5f, FontStyle.Bold), StF = Theme.Ui(8.5f, FontStyle.Bold),
-        IcoF = Theme.Icon(11f), IcoS = Theme.Icon(9f), MemF = Theme.Ui(9f), TechF = Theme.Mono(8.5f), LinkF = Theme.Ui(9f, FontStyle.Bold);
+    static readonly Font TitF = Theme.Ui(10.5f, FontStyle.Bold), WhyF = Theme.Ui(9f), BodyF = Theme.Ui(9.5f), HeadF = Theme.Ui(9f, FontStyle.Bold),
+        SecF = Theme.Ui(9f, FontStyle.Bold), SubF = Theme.Ui(9f), SizeF = Theme.Ui(9.5f, FontStyle.Bold), StF = Theme.Ui(9f, FontStyle.Bold),
+        IcoF = Theme.Icon(11f), IcoS = Theme.Icon(9f), MemF = Theme.Ui(9f), TechF = Theme.Mono(9f), LinkF = Theme.Ui(9f, FontStyle.Bold);
 
     public void SetRows(IEnumerable<object> rows) { Rows.Clear(); Rows.AddRange(rows); Relayout(); }
     public void Relayout() { DoLayout(); Invalidate(); }
@@ -162,7 +162,7 @@ class TaskList : PaintedControl
         (t.Todo ?? "").Split('\n').Select(l => l.Split('|')).Where(p => p.Length >= 3)
             .Select(p => (p[0].Trim(), p[1].Trim(), p[2].Trim(), p.Length > 3 ? p[3].Replace(" ¶ ", "\n").Trim() : "")).ToList();
     public static Color RateColor(string r) => r switch { "optimal" => Theme.Lime, "gut" => Theme.Cyan, "optimierbar" => Theme.Amber, "schlecht" => Theme.Red, _ => Theme.Mute };
-    static readonly Font RateF = Theme.Ui(8f, FontStyle.Bold), RowKF = Theme.Ui(9.5f), RowVF = Theme.Ui(9.5f, FontStyle.Bold);
+    static readonly Font RateF = Theme.Ui(9f, FontStyle.Bold), RowKF = Theme.Ui(9.5f), RowVF = Theme.Ui(9.5f, FontStyle.Bold);
     int RowHeight((string K, string V, string R, string Tip) r, int w) => 30 + (r.Tip.Length > 0 && r.R != "optimal" ? Measure("→ " + r.Tip, WhyF, w - 24) + 6 : 0);
 
     int ExpandedHeight(TaskItem t)
@@ -630,7 +630,7 @@ class FixConfirm : Form
         // Stand merken, damit »Abbrechen« nichts verändert
         var snap = items.ToDictionary(t => t, t => (t.Checked, Off: t.Off.ToList(), t.Expanded, Choice: t.Choice.ToList()));
         foreach (var t in items) t.Expanded = false;
-        using var d = new FixConfirm(items, footer);
+        using var d = new FixConfirm(items, footer, Mass.Arbeitsbereich(owner));
         bool ok = d.ShowDialog(owner) == DialogResult.OK;
         foreach (var (t, s) in snap)
         {
@@ -642,12 +642,12 @@ class FixConfirm : Form
         return ok && items.Any(t => t.WillRun);
     }
 
-    FixConfirm(List<TaskItem> items, string footer)
+    FixConfirm(List<TaskItem> items, string footer, Rectangle arbeitsbereich)
     {
         this.items = items; this.footer = footer;
         FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
         BackColor = Theme.Surface; Font = Theme.Ui(10f); KeyPreview = true;
-        Size = new Size(900, 740); Padding = new Padding(26, 18, 26, 18);
+        Size = Mass.Begrenzen(new Size(900, 740), arbeitsbereich); Padding = new Padding(26, 18, 26, 18);   // Liste rollt selbst
         list.BackColor = Theme.Surface;
         list.SetRows(items.Cast<object>());
         list.CheckedChanged += Refresh2;

@@ -39,10 +39,12 @@ class TitleBar : Control
 {
     readonly Form form;
     int hoverBtn = -1;
-    const int BtnW = 48;
+    const int BtnW = 48, AnleitungW = 124, Anz = 5;   // Knöpfe von links: Anleitung, Blätter, Minimieren, Maximieren, Schließen
     public string Badge { get; set; }
     public string Status { get; set; }
     public double Progress { get; set; } = -1;
+    /// Knopf ganz links in der Knopfreihe: öffnet die Anleitung.
+    public Action AnleitungOeffnen;
     /// Knopf links neben den Fensterknöpfen: fliegende Blätter an/aus.
     public Action LeafToggle;
     public bool LeafOn = true;
@@ -67,13 +69,19 @@ class TitleBar : Control
         foreach (Control c in f.Controls) c.TabIndex = c is TitleBar ? 0 : c is NavBar ? 1 : n++;
     }
 
-    Rectangle Btn(int i) => new(Width - BtnW * (4 - i), 0, BtnW, Height - 2);
+    Rectangle Btn(int i)
+    {
+        int x = Width;
+        for (int k = Anz - 1; k >= i; k--) x -= k == 0 ? AnleitungW : BtnW;
+        return new(x, 0, i == 0 ? AnleitungW : BtnW, Height - 2);
+    }
 
     string BtnName(int i) => i switch
     {
-        0 => LeafOn ? "Fliegende Blätter ausschalten" : "Fliegende Blätter einschalten",
-        1 => "Minimieren",
-        2 => form.WindowState == FormWindowState.Maximized ? "Wiederherstellen" : "Maximieren",
+        0 => "Anleitung",
+        1 => LeafOn ? "Fliegende Blätter ausschalten" : "Fliegende Blätter einschalten",
+        2 => "Minimieren",
+        3 => form.WindowState == FormWindowState.Maximized ? "Wiederherstellen" : "Maximieren",
         _ => "Schließen",
     };
 
@@ -81,16 +89,17 @@ class TitleBar : Control
     {
         switch (i)
         {
-            case 0: LeafOn = !LeafOn; LeafToggle?.Invoke(); Invalidate(); break;
-            case 1: form.WindowState = FormWindowState.Minimized; break;
-            case 2: ToggleMax(); break;
-            case 3: form.Close(); break;
+            case 0: AnleitungOeffnen?.Invoke(); break;
+            case 1: LeafOn = !LeafOn; LeafToggle?.Invoke(); Invalidate(); break;
+            case 2: form.WindowState = FormWindowState.Minimized; break;
+            case 3: ToggleMax(); break;
+            case 4: form.Close(); break;
         }
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        int h = -1; for (int i = 0; i < 4; i++) if (Btn(i).Contains(e.Location)) h = i;
+        int h = -1; for (int i = 0; i < Anz; i++) if (Btn(i).Contains(e.Location)) h = i;
         if (h != hoverBtn) { hoverBtn = h; tip.SetToolTip(this, h >= 0 ? BtnName(h) : ""); Invalidate(); }
         base.OnMouseMove(e);
     }
@@ -118,7 +127,7 @@ class TitleBar : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         if (e.KeyCode == Keys.Left && fokusBtn > 0) { fokusBtn--; Invalidate(); e.Handled = true; }
-        else if (e.KeyCode == Keys.Right && fokusBtn < 3) { fokusBtn++; Invalidate(); e.Handled = true; }
+        else if (e.KeyCode == Keys.Right && fokusBtn < Anz - 1) { fokusBtn++; Invalidate(); e.Handled = true; }
         else if (e.KeyCode is Keys.Enter or Keys.Space) { tasteGedrueckt = e.KeyCode; e.Handled = e.SuppressKeyPress = true; }
         base.OnKeyDown(e);
     }
@@ -129,9 +138,9 @@ class TitleBar : Control
         base.OnKeyUp(e);
     }
 
-    // ---- Vorlesen: die vier gezeichneten Knöpfe als Kinder der Leiste
+    // ---- Vorlesen: die gezeichneten Knöpfe als Kinder der Leiste
     protected override AccessibleObject CreateAccessibilityInstance() => new ZeichenTeile(this, () =>
-        Enumerable.Range(0, 4).Select(i => new ZeichenTeile.Teil(BtnName(i), AccessibleRole.PushButton, Btn(i), AccessibleStates.Focusable, () => Aktion(i))).ToList());
+        Enumerable.Range(0, Anz).Select(i => new ZeichenTeile.Teil(BtnName(i), AccessibleRole.PushButton, Btn(i), AccessibleStates.Focusable, () => Aktion(i))).ToList());
 
     protected override void Dispose(bool disposing) { if (disposing) tip.Dispose(); base.Dispose(disposing); }
     void ToggleMax()
@@ -172,13 +181,22 @@ class TitleBar : Control
             if (Progress >= 0) Theme.Bar(g, new RectangleF(cx + 30, 30, 240, 5), Progress, Theme.Cyan, Theme.Magenta);
         }
         // Fensterknöpfe
-        string[] glyph = { "", "", form.WindowState == FormWindowState.Maximized ? "" : "", "" };
+        string[] glyph = { "\uE897", "", "\uE921", form.WindowState == FormWindowState.Maximized ? "\uE923" : "\uE922", "\uE8BB" };
         using var gf = Theme.Icon(9.5f);
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < Anz; i++)
         {
             var r = Btn(i);
-            if (i == hoverBtn) { using var hb = new SolidBrush(i == 3 ? Theme.Red : Theme.Hover); g.FillRectangle(hb, r); }
+            if (i == hoverBtn) { using var hb = new SolidBrush(i == Anz - 1 ? Theme.Red : Theme.Hover); g.FillRectangle(hb, r); }
             if (i == 0)
+            {
+                // Symbol mit Beschriftung: die Anleitung ist der einzige Knopf mit Text
+                var farbe = i == hoverBtn ? Color.White : Theme.Mute;
+                Txt.Draw(g, glyph[0], gf, new Rectangle(r.X + 8, r.Y, 24, r.Height), farbe, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                using var tf = Theme.Ui(9f, FontStyle.Bold);
+                Txt.Draw(g, "Anleitung", tf, new Rectangle(r.X + 34, r.Y, r.Width - 38, r.Height), farbe, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                continue;
+            }
+            if (i == 1)
             {
                 // eigenes Ahornblatt als Schalter (bunt = Blätter fliegen)
                 Deco.Leaf(g, new PointF(r.X + r.Width / 2f, r.Y + r.Height / 2f - 1), 9, -20, LeafOn ? Theme.LeafOrange : Theme.Dim, LeafOn ? 240 : 150);

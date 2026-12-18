@@ -118,8 +118,6 @@ class Mascot : PaintedControl
             Emote(g, new PointF(x + fig.Width - YoumuArt.Pad + 6, y + YoumuArt.Pad + 18));
         }
         else if (Height > 120) Deco.Wisp(g, new PointF(48, Height - 70 + bob), 8, Theme.Silver, 140, t);
-        using var vf = Theme.Ui(7.5f);
-        Txt.Draw(g, "v" + Application.ProductVersion.Split('+')[0], vf, new Rectangle(Width - 70, Height - 22, 56, 16), Theme.Dim, TextFormatFlags.Right);
         using var lp = new Pen(Theme.Line); g.DrawLine(lp, Width - 1, 0, Width - 1, Height);
     }
 

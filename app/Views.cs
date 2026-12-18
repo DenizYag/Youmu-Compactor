@@ -89,7 +89,7 @@ class NavBar : PaintedControl, Deco.IBackdrop
         using var gf = Theme.Icon(13f);
         using var tf = Theme.Ui(10f);
         using var tfb = Theme.Ui(10f, FontStyle.Bold);
-        using var bf = Theme.Ui(8f, FontStyle.Bold);
+        using var bf = Theme.Ui(9f, FontStyle.Bold);
         for (int i = 0; i < Items.Count; i++)
         {
             var it = Items[i]; bool sel = it.Key == Selected;
@@ -226,7 +226,7 @@ class OverviewView : PaintedControl, Deco.IBackdrop
             var s = Score >= 0 ? Score.ToString() : "–";
             var sz = Theme.Measure(g, s, big);
             Theme.GlowText(g, s, big, col, new PointF(rr.X + rr.Width / 2 - sz.Width / 2, rr.Y + rr.Height / 2 - sz.Height / 2 - 10), 9);
-            using var sm = Theme.Ui(8.5f, FontStyle.Bold);
+            using var sm = Theme.Ui(9f, FontStyle.Bold);
             Txt.Draw(g, "VON 100", sm, new Rectangle((int)rr.X, (int)(rr.Y + rr.Height / 2 + 36), (int)rr.Width, 20), Theme.Mute, TextFormatFlags.HorizontalCenter);
         }
         using (var hf = Theme.Display(15f))
@@ -250,14 +250,14 @@ class OverviewView : PaintedControl, Deco.IBackdrop
         if (History.Count > 1)
         {
             var hr = new RectangleF(40, Program.IsAdmin ? 540 : 630, 300, 70);
-            using var lf = Theme.Ui(8f, FontStyle.Bold);
+            using var lf = Theme.Ui(9f, FontStyle.Bold);
             Txt.Draw(g, "VERLAUF", lf, new Point((int)hr.X, (int)hr.Y - 4), Theme.Mute);
             var pts = History.Select((v, i) => new PointF(hr.X + i * hr.Width / (History.Count - 1), hr.Bottom - (v - 40) / 60f * (hr.Height - 22))).ToArray();
             for (int i = 3; i >= 1; i--) { using var gp = new Pen(Theme.A(Theme.Cyan, 25), 2 + i * 3) { LineJoin = LineJoin.Round }; g.DrawLines(gp, pts); }
             using (var lp = new Pen(Theme.Cyan, 2) { LineJoin = LineJoin.Round }) g.DrawLines(lp, pts);
             using var nb = new SolidBrush(Theme.Magenta);
             foreach (var p in pts) g.FillEllipse(nb, p.X - 3, p.Y - 3, 6, 6);
-            using var vf = Theme.Ui(8f);
+            using var vf = Theme.Ui(9f);
             Txt.Draw(g, History[^1].ToString(), vf, new Point((int)pts[^1].X - 8, (int)pts[^1].Y - 20), Theme.Text);
         }
 
@@ -280,15 +280,15 @@ class OverviewView : PaintedControl, Deco.IBackdrop
             var r = new RectangleF(x0 + i * (tw + 14), 34, tw, 108);
             bool any = value != "0" && value != "–";
             Card(g, r, any ? Theme.A(c, 90) : Theme.Line);
-            using var lf = Theme.Ui(8f, FontStyle.Bold);
+            using var lf = Theme.Ui(9f, FontStyle.Bold);
             Txt.Draw(g, label, lf, new Point((int)r.X + 16, (int)r.Y + 13), Theme.Mute);
             using var vf = Theme.Display(value.Length > 4 ? 19f : 24f);
             if (any) Theme.GlowText(g, value, vf, c, new PointF(r.X + 18, r.Y + 33), 6);
             else Txt.Draw(g, "✓", vf, new Point((int)r.X + 15, (int)r.Y + 33), Theme.Lime);
-            using var sf = Theme.Ui(8.5f);
+            using var sf = Theme.Ui(9f);
             Txt.Draw(g, sub, sf, new Rectangle((int)r.X + 16, (int)r.Y + 80, (int)r.Width - 24, 18), Theme.Mute, TextFormatFlags.EndEllipsis);
         }
-        using (var lf = Theme.Ui(8f, FontStyle.Bold)) Txt.Draw(g, "BEREICHE", lf, new Point((int)x0, 152), Theme.Mute);
+        using (var lf = Theme.Ui(9f, FontStyle.Bold)) Txt.Draw(g, "BEREICHE", lf, new Point((int)x0, 152), Theme.Mute);
         Deco.Divider(g, x0 + 90, x0 + w, 160, Theme.Silver);
         int cols = w > 900 ? 4 : w > 620 ? 3 : 2; tileSpalten = cols;
         float cw = (w - 14 * (cols - 1)) / cols, ch = 96;
@@ -307,7 +307,7 @@ class OverviewView : PaintedControl, Deco.IBackdrop
             using var sf = Theme.Display(22f);
             var ss = Theme.Measure(g, sc.ToString(), sf);
             Theme.GlowText(g, sc.ToString(), sf, c, new PointF(r.Right - 16 - ss.Width, r.Y + 10), 5);
-            using var inf = Theme.Ui(8.5f);
+            using var inf = Theme.Ui(9f);
             Txt.Draw(g, issues > 0 ? $"{issues} {(issues == 1 ? "Punkt" : "Punkte")}" : "alles in Ordnung", inf, new Point((int)r.X + 16, (int)r.Y + 46), issues > 0 ? Theme.Mute : Theme.Lime);
             Theme.Bar(g, new RectangleF(r.X + 16, r.Bottom - 22, r.Width - 32, 5), sc / 100.0, Theme.Mix(c, Theme.Cyan, 0.3), c, false);
         }
@@ -316,7 +316,7 @@ class OverviewView : PaintedControl, Deco.IBackdrop
         float sy = 180 + ((Cats.Count + cols - 1) / Math.Max(1, cols)) * (ch + 14) + 14;
         if (SysInfo.Count > 0 && sy + 60 < Height)
         {
-            using var lf = Theme.Ui(8f, FontStyle.Bold);
+            using var lf = Theme.Ui(9f, FontStyle.Bold);
             Txt.Draw(g, "SYSTEM", lf, new Point((int)x0, (int)sy), Theme.Mute);
             float cx = x0, cy = sy + 24;
             using var gf = Theme.Icon(10f);
@@ -446,20 +446,20 @@ class ReportDialog : Form
     /// Zeigt den Bericht; true = »Neu scannen«.
     public static bool Show(IWin32Window owner, List<FixOutcome> outs, bool complete, string file)
     {
-        using var d = new ReportDialog(outs, complete, file);
+        using var d = new ReportDialog(outs, complete, file, Mass.Arbeitsbereich(owner));
         return d.ShowDialog(owner) == DialogResult.OK;
     }
 
     readonly FlowLayoutPanel list = new() { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, BackColor = Theme.Surface };
 
-    ReportDialog(List<FixOutcome> outs, bool complete, string file)
+    ReportDialog(List<FixOutcome> outs, bool complete, string file, Rectangle arbeitsbereich)
     {
         bool bad = outs.Any(o => o.State is "err" or "timeout" or "warn") || !complete;
         var accent = bad ? Theme.Amber : Theme.Lime;
         FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
         BackColor = Theme.Surface; ForeColor = Theme.Text; Font = Theme.Ui(10f); KeyPreview = true;
         Padding = new Padding(28, 22, 28, 18);
-        Size = new Size(820, 640);
+        Size = Mass.Begrenzen(new Size(820, 640), arbeitsbereich);   // Ergebnisliste rollt selbst
 
         var head = new Panel { Dock = DockStyle.Top, Height = 82, BackColor = Theme.Surface };
         var summary = Summary(outs, complete);
@@ -476,7 +476,7 @@ class ReportDialog : Form
         int W() => Math.Max(300, list.ClientSize.Width - 24);
         void Add(Control c) { c.Margin = new Padding(0, 0, 0, 2); list.Controls.Add(c); }
         Label L(string text, Font f, Color c, int top = 0) => new() { Text = text, Font = f, ForeColor = c, AutoSize = true, MaximumSize = new Size(W(), 0), Padding = new Padding(0, top, 0, 0), BackColor = Theme.Surface, UseMnemonic = false };
-        var headF = Theme.Ui(8.5f, FontStyle.Bold); var titF = Theme.Ui(10f, FontStyle.Bold); var msgF = Theme.Ui(9f);
+        var headF = Theme.Ui(9f, FontStyle.Bold); var titF = Theme.Ui(10f, FontStyle.Bold); var msgF = Theme.Ui(9f);
 
         Load += (_, _) =>
         {

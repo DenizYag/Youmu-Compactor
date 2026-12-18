@@ -52,7 +52,8 @@ public partial class MainForm : Form
     {
         Text = "Youmu Compactor";
         FormBorderStyle = FormBorderStyle.None;
-        Size = new Size(1440, 920); MinimumSize = new Size(1100, 720);
+        var (start, minimum) = StartGroesse(Screen.FromPoint(Cursor.Position).WorkingArea);
+        Size = start; MinimumSize = minimum;
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Theme.Bg; ForeColor = Theme.Text; Font = Theme.Ui(9.5f);
         Padding = new Padding(4);
@@ -69,6 +70,35 @@ public partial class MainForm : Form
         LocationChanged += (_, _) => { if (WindowState != FormWindowState.Maximized) { var s = Screen.FromHandle(Handle); MaximizedBounds = new Rectangle(s.WorkingArea.X - s.Bounds.X, s.WorkingArea.Y - s.Bounds.Y, s.WorkingArea.Width, s.WorkingArea.Height); } };
         Resize += (_, _) => { Padding = WindowState == FormWindowState.Maximized ? new Padding(0) : new Padding(4); };
         FormClosing += (_, _) => { try { if (engine is { HasExited: false }) engine.Kill(true); } catch (Exception ex) { Protokoll.Fehler("Schließen: Engine beenden", ex); } SensorHost.Shutdown(); };
+    }
+
+    /// Wunschgröße 1440 x 920 (mindestens 1100 x 720), nie größer als der Arbeitsbereich des Bildschirms (ohne Taskleiste).
+    internal static (Size Start, Size Minimum) StartGroesse(Rectangle arbeitsbereich) =>
+        (new Size(Math.Min(1440, arbeitsbereich.Width), Math.Min(920, arbeitsbereich.Height)),
+         new Size(Math.Min(1100, arbeitsbereich.Width), Math.Min(720, arbeitsbereich.Height)));
+
+    /// Die Versionsnummer der App; einzige Quelle ist die Version im Projekt (wie Datei- und Produktversion der exe).
+    internal static string VersionNr => typeof(MainForm).Assembly.GetName().Version!.ToString(3);
+
+    /// Schreibt die eingebettete Anleitung als Datei (Standard: Ordner für temporäre Dateien des Nutzers) und gibt den Pfad zurück.
+    internal static string AnleitungSchreiben(string ordner = null)
+    {
+        ordner ??= Path.Combine(Path.GetTempPath(), "YoumuCompactor");
+        using var quelle = typeof(MainForm).Assembly.GetManifestResourceStream("Anleitung.html") ?? throw new FileNotFoundException("Anleitung.html ist nicht eingebettet");
+        Directory.CreateDirectory(ordner);
+        var datei = Path.Combine(ordner, "Anleitung.html");
+        using (var ziel = File.Create(datei)) quelle.CopyTo(ziel);
+        return datei;
+    }
+
+    void AnleitungOeffnen()
+    {
+        try { Process.Start(new ProcessStartInfo(AnleitungSchreiben()) { UseShellExecute = true }); }
+        catch (Exception ex)
+        {
+            Protokoll.Fehler("Anleitung öffnen", ex);
+            FehlerZeigen(new FehlerText("Anleitung nicht geöffnet", "Die Anleitung ließ sich nicht im Browser öffnen.\n\nWas tun: Prüfen, ob ein Standardbrowser eingestellt ist, und es erneut versuchen. Näheres steht im Protokoll."));
+        }
     }
 
     protected override CreateParams CreateParams
@@ -138,25 +168,61 @@ public partial class MainForm : Form
         foreach (var p in pages.Values) host.Controls.Add(p);
         host.Controls.Add(toast);
         host.Resize += (_, _) => { if (toast.Visible) toast.Location = new Point(host.Width - toast.Width - 28, host.Height - toast.Height - 24); };
-        Controls.Add(host); Controls.Add(nav); Controls.Add(title);
+        // Reihenfolge = Andock-Reihenfolge: die Versionsleiste liegt nur unter dem Inhalt, nicht unter der Seitenleiste
+        Controls.Add(host); Controls.Add(VersionsLeiste()); Controls.Add(nav); Controls.Add(title);
         ShowPage("overview");
         // fliegende Herbstblätter über dem Fenster (abschaltbar über das Blatt in der Titelleiste)
+        title.AnleitungOeffnen = AnleitungOeffnen;
         title.LeafOn = LeafStorm.On;
         title.LeafToggle = () => { LeafStorm.On = title.LeafOn; storm ??= new LeafStorm(this); storm.Sync(); };
         Shown += (_, _) => { if (LeafStorm.On) { storm = new LeafStorm(this); storm.Sync(); } };
         if (Environment.GetCommandLineArgs().Contains("--scan")) Shown += (_, _) => StartScan();
-        if (Environment.GetCommandLineArgs().Contains("--demo-expand")) Shown += (_, _) => { foreach (var t in tasks.Where(t => t.Members.Count > 1).Take(1).Concat(tasks.Where(t => t.Kind == "manual").Take(1))) t.Expanded = true; taskList.Relayout(); };
-        if (Environment.GetCommandLineArgs().Contains("--demo-report")) Shown += (_, _) => { var r = tasks.FirstOrDefault(t => t.Kind == "report"); if (r != null) { r.Expanded = true; taskList.ScrollTo(r); } };
-        var dk = Array.IndexOf(Environment.GetCommandLineArgs(), "--demo-key");
-        if (dk > 0) Shown += (_, _) => { var pre = Environment.GetCommandLineArgs()[dk + 1]; var hit = tasks.Where(x => x.Key.StartsWith(pre)).ToList(); foreach (var x in hit) x.Expanded = true; if (hit.Count > 0) taskList.ScrollTo(hit[0]); };
-        if (Environment.GetCommandLineArgs().Contains("--demo-confirm")) Shown += (_, _) => BeginInvoke(StartFix);
-        if (Environment.GetCommandLineArgs().Contains("--demo-fehler")) Shown += (_, _) => BeginInvoke(() => FehlerZeigen(FehlerTexte.ScanFehlgeschlagen()));
-        if (Environment.GetCommandLineArgs().Contains("--demo-abbruch")) Shown += (_, _) => BeginInvoke(() => AbbruchBestaetigen(AbbruchWeg.NachSchritt, "fix"));
-        if (Environment.GetCommandLineArgs().Contains("--demo-abbruch-hart")) Shown += (_, _) => BeginInvoke(() => AbbruchBestaetigen(AbbruchWeg.SofortMitWarnung, "fix"));
-        if (Environment.GetCommandLineArgs().Contains("--demo-dialog")) Shown += (_, _) => BeginInvoke(() => NeonDialog.Ask(this, "Fertig", "19 erledigt.\n\nJetzt neu scannen, um den neuen Stand zu sehen?", "Neu scannen", "Später", Theme.Lime, Mascot.Mood.Happy));
+#if DEBUG
+        DemoSchalter();
+#endif
         var ai = Array.IndexOf(Environment.GetCommandLineArgs(), "--page");
         if (ai > 0 && ai + 1 < Environment.GetCommandLineArgs().Length && pages.ContainsKey(Environment.GetCommandLineArgs()[ai + 1])) Shown += (_, _) => ShowPage(Environment.GetCommandLineArgs()[ai + 1]);
     }
+
+    /// Unten rechts: »Version: x.y.z«, gut lesbar (Mute statt Dim).
+    static Control VersionsLeiste() => new Label
+    {
+        Text = "Version: " + VersionNr, Dock = DockStyle.Bottom, Height = 24, TextAlign = ContentAlignment.MiddleRight,
+        Padding = new Padding(0, 0, 18, 0), Font = Theme.Ui(9f), ForeColor = Theme.Mute, BackColor = Theme.Bg,
+    };
+
+#if DEBUG
+    // ---------------------------------------------------------------- Demo-Schalter (nur Debug-Bau; Release kennt sie nicht)
+    /// Wert hinter einem Schalter oder null, wenn er fehlt.
+    static string DemoWert(string schalter)
+    {
+        var a = Environment.GetCommandLineArgs(); int i = Array.IndexOf(a, schalter);
+        return i > 0 && i + 1 < a.Length ? a[i + 1] : null;
+    }
+
+    void DemoSchalter()
+    {
+        var a = Environment.GetCommandLineArgs();
+        // Beispielbericht von einem Pfad lesen (nur lesen, nichts ausführen); zuerst, damit die Aufgaben für die anderen Schalter da sind
+        var pfad = DemoWert("--demo-bericht");
+        if (pfad != null)
+        {
+            // Grenzprüfung: nur eine vorhandene .json bis 5 MB
+            if (pfad.EndsWith(".json", StringComparison.OrdinalIgnoreCase) && File.Exists(pfad) && new FileInfo(pfad).Length <= 5 << 20)
+                Shown += (_, _) => { if (LoadReport(pfad)) { ShowPage(page); YoumuAfterScan(); } };
+            else Protokoll.Fehler("Demo: Bericht ungültig", new ArgumentException("Pfad muss eine vorhandene .json bis 5 MB sein"));
+        }
+        if (a.Contains("--demo-expand")) Shown += (_, _) => { foreach (var t in tasks.Where(t => t.Members.Count > 1).Take(1).Concat(tasks.Where(t => t.Kind == "manual").Take(1))) t.Expanded = true; taskList.Relayout(); };
+        if (a.Contains("--demo-report")) Shown += (_, _) => { var r = tasks.FirstOrDefault(t => t.Kind == "report"); if (r != null) { r.Expanded = true; taskList.ScrollTo(r); } };
+        if (a.Contains("--demo-confirm")) Shown += (_, _) => BeginInvoke(StartFix);
+        if (a.Contains("--demo-fehler")) Shown += (_, _) => BeginInvoke(() => FehlerZeigen(FehlerTexte.ScanFehlgeschlagen()));
+        if (a.Contains("--demo-abbruch")) Shown += (_, _) => BeginInvoke(() => AbbruchBestaetigen(AbbruchWeg.NachSchritt, "fix"));
+        if (a.Contains("--demo-abbruch-hart")) Shown += (_, _) => BeginInvoke(() => AbbruchBestaetigen(AbbruchWeg.SofortMitWarnung, "fix"));
+        if (a.Contains("--demo-dialog")) Shown += (_, _) => BeginInvoke(() => NeonDialog.Ask(this, "Fertig", "19 erledigt.\n\nJetzt neu scannen, um den neuen Stand zu sehen?", "Neu scannen", "Später", Theme.Lime, Mascot.Mood.Happy));
+        var taste = DemoWert("--demo-key");
+        if (taste != null && taste.Length is > 0 and <= 40) Shown += (_, _) => { var hit = tasks.Where(x => x.Key.StartsWith(taste)).ToList(); foreach (var x in hit) x.Expanded = true; if (hit.Count > 0) taskList.ScrollTo(hit[0]); };
+    }
+#endif
 
     void ShowPage(string key)
     {
@@ -354,11 +420,11 @@ public partial class MainForm : Form
         else { overview.Headline = "BEREIT"; overview.When = "Noch kein Scan"; }
     }
 
-    bool LoadReport()
+    bool LoadReport(string pfad = null)
     {
         try
         {
-            var d = Bericht.Lesen(File.ReadAllText(Path.Combine(WorkDir, "report.json"), Encoding.UTF8));
+            var d = Bericht.Lesen(File.ReadAllText(pfad ?? Path.Combine(WorkDir, "report.json"), Encoding.UTF8));
             findings = d.Funde; overall = d.Note;
             cats.Clear(); foreach (var kv in d.Kategorien) cats[kv.Key] = kv.Value;
 

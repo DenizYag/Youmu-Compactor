@@ -10,7 +10,8 @@
     <RootNamespace>YoumuCompactor</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <!-- Windows skaliert das ganze Fenster gleichmäßig: Schrift und feste Pixelmaße wachsen zusammen (PerMonitorV2 ließ nur die Schrift wachsen) -->
+    <ApplicationHighDpiMode>DpiUnawareGdiScaled</ApplicationHighDpiMode>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>

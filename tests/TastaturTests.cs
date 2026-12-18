@@ -101,7 +101,7 @@ public class TastaturTests
         using var t = new TitleBar(f) { Width = 600 };
         var acc = t.AccessibilityObject;
         var namen = Enumerable.Range(0, acc.GetChildCount()).Select(i => acc.GetChild(i).Name).ToList();
-        Assert.True(namen.Count == 4, "Anzahl: " + namen.Count);
+        Assert.True(namen.Count == 5, "Anzahl: " + namen.Count);
         Assert.True(namen.Contains("Minimieren") && namen.Contains("Schließen"), "Namen: " + string.Join(", ", namen));
     }
 }
