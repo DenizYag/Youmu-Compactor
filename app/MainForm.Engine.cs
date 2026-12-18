@@ -74,17 +74,20 @@ public partial class MainForm
         cancelled = true;
         try { engine.Kill(true); } catch (Exception ex) { Protokoll.Fehler("Watchdog: Engine beenden", ex); }
         Taskbar.Set(Handle, Taskbar.State.Error, scanView.Estimate().Pct);
-        toast.Show($"{ModeName(engineMode)} hing und wurde beendet. Bitte erneut starten.", Theme.Red);
+        FehlerZeigen(FehlerTexte.Haengt(ModeName(engineMode)));
     }
 
     void RunEngine(string mode, Action<bool> done)
     {
-        engineMode = mode; cancelled = false; gotDone = false;
-        try { File.Delete(Path.Combine(WorkDir, "skip.flag")); } catch (Exception ex) { Protokoll.Fehler("Start: skip.flag löschen", ex); }
+        engineMode = mode; cancelled = false; gotDone = false; stoppAngefordert = false;
+        scanView.BtnCancel.Text = "Abbrechen";
+        // Marken vom letzten Lauf dürfen den neuen nicht beeinflussen
+        foreach (var marke in new[] { "skip.flag", AbbruchRegeln.StoppMarke })
+            try { File.Delete(Path.Combine(WorkDir, marke)); } catch (Exception ex) { Protokoll.Fehler("Start: " + marke + " löschen", ex); }
         SetBusy(true);
         txtLog.AppendText($"──── {DateTime.Now:HH:mm:ss}  {ModeName(mode)} ────\r\n");
         // Vor jedem Start abgleichen: die Engine läuft erhöht und darf nur die Skripte dieser App-Fassung ausführen
-        if (!ExtractEngine()) { scanView.Finish(); SetBusy(false); toast.Show("Engine nicht aktuell – nicht gestartet, siehe Protokoll", Theme.Red); done(false); return; }
+        if (!ExtractEngine()) { scanView.Finish(); SetBusy(false); FehlerZeigen(FehlerTexte.StartNichtMoeglich()); return; }   // ohne done: der Fehler steht schon auf dem Bildschirm
         var psi = new ProcessStartInfo("powershell.exe",
             $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{Path.Combine(EngineDir, "engine.ps1")}\" -Mode {mode} -Dir \"{WorkDir}\"")
         {
@@ -117,14 +120,40 @@ public partial class MainForm
 
     static string ModeName(string m) => m == "scan" ? "Scan" : m == "undo" ? "Rückgängig" : "Umsetzen";
 
+    bool stoppAngefordert;
+
+    /// Abbrechen: Scan sofort beenden; Umsetzen und Rückgängig erst nach dem laufenden Schritt (stop.flag), erst der zweite Klick beendet hart.
     void CancelEngine()
     {
-        if (engine is not { HasExited: false }) return;
-        if (!NeonDialog.Ask(this, "Abbrechen?", "Der laufende Vorgang wird gestoppt. Bereits erledigte Schritte bleiben erhalten.", "Abbrechen", "Weiter", Theme.Red)) return;
+        var weg = AbbruchRegeln.Waehle(engineMode, engine is { HasExited: false }, stoppAngefordert);
+        if (weg == AbbruchWeg.Nichts || !AbbruchBestaetigen(weg, engineMode)) return;
         if (!busy || engine is not { HasExited: false }) return; // inzwischen von selbst fertig
+        if (weg == AbbruchWeg.NachSchritt) { StoppMarkeSetzen(); return; }
         cancelled = true;
         try { engine.Kill(true); } catch (Exception ex) { Protokoll.Fehler("Abbrechen: Engine beenden", ex); }
         toast.Show($"{ModeName(engineMode)} abgebrochen", Theme.Amber);
+    }
+
+    bool AbbruchBestaetigen(AbbruchWeg weg, string modus)
+    {
+        var f = AbbruchRegeln.Frage(modus, weg);
+        return NeonDialog.Ask(this, f.Titel, f.Text, f.Ja, f.Nein, f.Warnung ? Theme.Red : Theme.Amber, Mascot.Mood.Worried);
+    }
+
+    void StoppMarkeSetzen()
+    {
+        try { File.WriteAllText(Path.Combine(WorkDir, AbbruchRegeln.StoppMarke), "stop", new UTF8Encoding(false)); }
+        catch (Exception ex) { Protokoll.Fehler("Abbrechen: stop.flag schreiben", ex); FehlerZeigen(FehlerTexte.StoppNichtMoeglich()); return; }
+        stoppAngefordert = true;
+        scanView.BtnCancel.Text = "Sofort beenden";
+        txtLog.AppendText("Stopp angefordert: nach dem laufenden Schritt startet nichts Neues\r\n");
+        toast.Show("Stopp angemeldet – nach dem laufenden Schritt ist Schluss", Theme.Amber);
+    }
+
+    /// Öffnet einen stehenbleibenden Fehlerdialog; »Protokoll öffnen« wechselt auf die Protokoll-Seite.
+    void FehlerZeigen(FehlerText f)
+    {
+        if (NeonDialog.Ask(this, f.Titel, f.Text, "Protokoll öffnen", "Schließen", Theme.Red, Mascot.Mood.Worried)) ShowPage("log");
     }
 
     /// »Überspringen«: schreibt skip.flag mit dem Index des laufenden Schritts; die Engine bricht ihn ab und meldet @E …|skip.
@@ -158,4 +187,70 @@ public partial class MainForm
             case ZeilenArt.Text: txtLog.AppendText("  " + z.Text + "\r\n"); break;
         }
     }
+}
+
+enum AbbruchWeg
+{
+    Nichts,             // nichts läuft
+    Sofort,             // Scan: sofort beenden, es ist nichts halb fertig
+    NachSchritt,        // Umsetzen/Rückgängig, erster Klick: Stopp-Marke, der laufende Schritt endet von selbst
+    SofortMitWarnung    // zweiter Klick: harter Abbruch, der Schritt kann halb fertig bleiben
+}
+
+record AbbruchFrage(string Titel, string Text, string Ja, string Nein, bool Warnung);
+record FehlerText(string Titel, string Text);
+
+/// Entscheidet ohne Fenster, welcher Abbruch-Weg gilt, und liefert die Texte des Abbrechen-Dialogs.
+static class AbbruchRegeln
+{
+    public const string StoppMarke = "stop.flag";   // dieselbe Datei prüft Test-StoppMarke in engine\fixes.ps1
+
+    public static AbbruchWeg Waehle(string modus, bool laeuft, bool stoppAngefordert) =>
+        !laeuft ? AbbruchWeg.Nichts
+        : modus == "scan" ? AbbruchWeg.Sofort
+        : stoppAngefordert ? AbbruchWeg.SofortMitWarnung : AbbruchWeg.NachSchritt;
+
+    public static AbbruchFrage Frage(string modus, AbbruchWeg weg) => weg switch
+    {
+        AbbruchWeg.SofortMitWarnung => new("Sofort beenden",
+            "Achtung: Der laufende Schritt wird hart abgebrochen. Ein Verschieben oder eine Deinstallation kann dabei halb fertig bleiben (Dateien doppelt oder fehlend, Programm halb entfernt).\n\nBesser noch kurz warten: Der Schritt endet von selbst, danach startet nichts Neues.",
+            "Sofort beenden", "Weiterlaufen lassen", true),
+        AbbruchWeg.NachSchritt => new("Vorgang abbrechen",
+            "Der laufende Schritt wird noch zu Ende geführt, damit nichts halb fertig bleibt (zum Beispiel beim Verschieben oder Deinstallieren). Danach startet kein weiterer Schritt. Bereits erledigte Schritte bleiben erhalten.",
+            "Vorgang stoppen", "Weiterlaufen lassen", false),
+        _ => new("Vorgang abbrechen",
+            modus == "scan" ? "Der Scan wird sofort beendet. Die Ergebnisse dieses Scans gehen verloren."
+                            : "Der Vorgang wird sofort beendet.",
+            "Vorgang stoppen", "Weiterlaufen lassen", false),
+    };
+}
+
+/// Fehlertexte: was passiert ist + was tun. Die Technik steht nur im Protokoll.
+static class FehlerTexte
+{
+    static FehlerText Bauen(string titel, string was, string tun) => new(titel, was + "\n\nWas tun: " + tun);
+
+    public static FehlerText ScanFehlgeschlagen() => Bauen("Scan fehlgeschlagen",
+        "Der Scan wurde nicht fertig oder sein Bericht ließ sich nicht lesen.",
+        "Scan erneut starten. Hilft das nicht, im Protokoll nachsehen, was gemeldet wurde.");
+
+    public static FehlerText Haengt(string vorgang) => Bauen("Vorgang beendet",
+        $"{vorgang} hat sich länger nicht gemeldet und wurde beendet.",
+        "Erneut starten. Bereits erledigte Schritte bleiben erhalten; Näheres steht im Protokoll.");
+
+    public static FehlerText StartNichtMoeglich() => Bauen("Start nicht möglich",
+        "Die Prüfdateien im Arbeitsordner stimmen nicht mit dieser App-Version überein, deshalb wurde nichts gestartet.",
+        "Programm schließen und neu öffnen. Bleibt es dabei, im Protokoll nachsehen.");
+
+    public static FehlerText AuswahlNichtGespeichert() => Bauen("Auswahl nicht gespeichert",
+        "Die gewählten Aufgaben ließen sich nicht in den Arbeitsordner schreiben, es wurde nichts geändert.",
+        "Freien Speicherplatz und Schreibrechte des Arbeitsordners prüfen, dann erneut starten.");
+
+    public static FehlerText StoppNichtMoeglich() => Bauen("Stopp nicht möglich",
+        "Die Stopp-Marke ließ sich nicht in den Arbeitsordner schreiben, der Vorgang läuft weiter.",
+        "Freien Speicherplatz und Schreibrechte prüfen. Zum sofortigen Beenden das Fenster schließen.");
+
+    public static FehlerText OeffnenFehlgeschlagen() => Bauen("Öffnen nicht möglich",
+        "Das Ziel ließ sich nicht öffnen.",
+        "Es selbst im Explorer oder in den Windows-Einstellungen aufrufen. Näheres steht im Protokoll.");
 }

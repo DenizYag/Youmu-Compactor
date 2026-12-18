@@ -42,6 +42,7 @@
   <ItemGroup>
     <EmbeddedResource Include="..\engine\*.ps1;..\engine\sensors.cs" LogicalName="engine\%(Filename)%(Extension)" />
     <Compile Include="..\engine\sensors.cs" Link="sensors.cs" />
+    <EmbeddedResource Include="Anleitung.html" LogicalName="Anleitung.html" />
     <!-- das gewählte Programm-Icon (app.ico bzw. assets\youmu.ico) auch fürs Fenster/die Taskleiste -->
     <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="app.ico" />
     <EmbeddedResource Include="assets\youmu.png" LogicalName="assets\youmu.png" Condition="Exists('assets\youmu.png')" />

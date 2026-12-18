@@ -85,6 +85,40 @@ public class RueckgaengigTests
         foreach (var a in arten) Assert.True(undo.Contains($"'{a}' {{"), "Invoke-Undo kennt die Art nicht: " + a);
     }
 
+    // ---- Fehler zählen als Fehler, Reihenfolge beim Zurücksetzen
+    [Fact]
+    public void Schreibfehler_legen_keinen_Rueckgaengig_Eintrag_an()
+    {
+        var r = Funktion(Settings, "Set-RegTracked");
+        Assert.True(Regex.IsMatch(r, @"New-ItemProperty[^\r\n]*-ErrorAction Stop[^\r\n]*\r?\n\s*Add-Undo"), "Set-RegTracked: Schreiben ohne -ErrorAction Stop vor dem Eintrag");
+        Assert.True(r.Contains("DoNotExpandEnvironmentNames"), "Set-RegTracked: ExpandString-Werte werden beim Merken ausgewertet");
+        var z = Zweig("wu-on");
+        Assert.True(z.IndexOf("Set-Service wuauserv -StartupType Manual -ErrorAction Stop") < z.IndexOf("Add-Undo") && z.IndexOf("Add-Undo") < z.IndexOf("Start-Service wuauserv -ErrorAction Stop"), "wu-on: Reihenfolge Setzen, Eintrag, Starten");
+    }
+
+    [Fact]
+    public void Rueckgaengig_wirft_bei_Fehlschlag_und_geht_rueckwaerts()
+    {
+        var u = Funktion(Settings, "Invoke-Undo");
+        Assert.True(u.Contains("[array]::Reverse($rueckwaerts)") && u.Contains("foreach ($e in $rueckwaerts)"), "Invoke-Undo arbeitet nicht neueste zuerst ab");
+        Assert.True(Regex.IsMatch(u, @"New-ItemProperty -LiteralPath \$e\.path[^\r\n]*-ErrorAction Stop"), "reg: Zurückschreiben ohne -ErrorAction Stop");
+        Assert.True(Regex.IsMatch(u, @"Remove-ItemProperty[^\r\n]*-ErrorAction Stop"), "reg: Entfernen ohne -ErrorAction Stop");
+        Assert.True(Regex.IsMatch(u, @"'service' \{[^\r\n]*-ErrorAction Stop"), "service: ohne -ErrorAction Stop");
+    }
+
+    [Fact]
+    public void Rueckgaengig_prueft_die_Stopp_Marke_vor_jedem_Eintrag()
+    {
+        var u = Funktion(Settings, "Invoke-Undo");
+        int pruefen = u.IndexOf("Test-StoppMarke"), tun = u.IndexOf("switch ($e.kind)");
+        Assert.True(pruefen > 0 && pruefen < tun, "Invoke-Undo prüft die Stopp-Marke nicht vor dem Eintrag");
+        Assert.True(Regex.IsMatch(u, @"if \(\$stopp\) \{[^\r\n]*skipped = \$true[^\r\n]*continue"), "Übrige Einträge werden nicht als übersprungen gemeldet");
+    }
+
+    [Fact]
+    public void Schon_aktiver_Energieplan_hat_eine_eigene_Meldung() =>
+        Assert.True(Zweig("powerplan").Contains("$alt -eq $g") && Zweig("powerplan").Contains("war schon aktiv"), "powerplan: schon aktiver Plan nicht behandelt");
+
     // ---- Wiederherstellungspunkt
     [Fact]
     public void Wiederherstellungspunkt_gilt_fuer_alles_ausser_reinen_Aufraeum_Auftraegen()

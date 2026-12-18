@@ -320,10 +320,10 @@ function Add-PendingReboot([string[]]$Ids) {
     $f = Join-Path $Sync.Root 'pending.json'
     $boot = try { (Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime -OperationTimeoutSec 10 -ErrorAction Stop).LastBootUpTime.ToString('yyyy-MM-ddTHH:mm:ss') } catch { '' }
     $old = @()
-    try {
+    if ([IO.File]::Exists($f)) { try {
         $j = [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) | ConvertFrom-Json
         if ("$($j.boot)" -eq $boot) { $old = @($j.ids | ForEach-Object { [string]$_ }) }
-    } catch {}
+    } catch { Write-PcLog "pending.json nicht lesbar ($($_.Exception.GetType().Name)) – wird neu angelegt" } }
     $all = @(@($old) + @($Ids) | Where-Object { $_ } | Select-Object -Unique)
     [IO.File]::WriteAllText($f, (ConvertTo-Json -InputObject ([ordered]@{ boot = $boot; ids = $all }) -Depth 3), (New-Object Text.UTF8Encoding $false))
 }
@@ -410,12 +410,14 @@ function Remove-DirContents {
             }
         } catch { $failed++ }
     }
+    $dirFail = 0
     for ($i = $dirs.Count - 1; $i -ge 0; $i--) {
         try {
             $e = [IO.Directory]::EnumerateFileSystemEntries($dirs[$i]).GetEnumerator()
             if (-not $e.MoveNext()) { [IO.Directory]::Delete($dirs[$i]) }
-        } catch {}
+        } catch { $dirFail++ }
     }
+    if ($dirFail) { Write-PcLog "$dirFail leere Ordner konnten nicht entfernt werden" }
     [pscustomobject]@{ Freed = $freed; Failed = $failed }
 }
 
@@ -434,6 +436,12 @@ function Resolve-Paths([string[]]$Patterns) {
 function Move-ToRecycleBin([string]$Path) {
     Add-Type -AssemblyName Microsoft.VisualBasic
     [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($Path, 'OnlyErrorDialogs', 'SendToRecycleBin')
+}
+
+# Meldung zum Rückgabewert von sfc /scannow (0 = nichts gefunden oder alles repariert); jeder andere Wert = Fehler
+function Get-SfcText([int]$Code) {
+    if ($Code -eq 0) { return "SFC beendet: keine Verletzung gefunden oder alles repariert. Details: $env:windir\Logs\CBS\CBS.log" }
+    "SFC konnte nicht alles reparieren oder nicht prüfen (Code $Code). Details: $env:windir\Logs\CBS\CBS.log"
 }
 
 function Get-RegValue([string]$Path, [string]$Name) {

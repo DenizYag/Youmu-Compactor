@@ -150,6 +150,9 @@ public partial class MainForm : Form
         var dk = Array.IndexOf(Environment.GetCommandLineArgs(), "--demo-key");
         if (dk > 0) Shown += (_, _) => { var pre = Environment.GetCommandLineArgs()[dk + 1]; var hit = tasks.Where(x => x.Key.StartsWith(pre)).ToList(); foreach (var x in hit) x.Expanded = true; if (hit.Count > 0) taskList.ScrollTo(hit[0]); };
         if (Environment.GetCommandLineArgs().Contains("--demo-confirm")) Shown += (_, _) => BeginInvoke(StartFix);
+        if (Environment.GetCommandLineArgs().Contains("--demo-fehler")) Shown += (_, _) => BeginInvoke(() => FehlerZeigen(FehlerTexte.ScanFehlgeschlagen()));
+        if (Environment.GetCommandLineArgs().Contains("--demo-abbruch")) Shown += (_, _) => BeginInvoke(() => AbbruchBestaetigen(AbbruchWeg.NachSchritt, "fix"));
+        if (Environment.GetCommandLineArgs().Contains("--demo-abbruch-hart")) Shown += (_, _) => BeginInvoke(() => AbbruchBestaetigen(AbbruchWeg.SofortMitWarnung, "fix"));
         if (Environment.GetCommandLineArgs().Contains("--demo-dialog")) Shown += (_, _) => BeginInvoke(() => NeonDialog.Ask(this, "Fertig", "19 erledigt.\n\nJetzt neu scannen, um den neuen Stand zu sehen?", "Neu scannen", "Später", Theme.Lime, Mascot.Mood.Happy));
         var ai = Array.IndexOf(Environment.GetCommandLineArgs(), "--page");
         if (ai > 0 && ai + 1 < Environment.GetCommandLineArgs().Length && pages.ContainsKey(Environment.GetCommandLineArgs()[ai + 1])) Shown += (_, _) => ShowPage(Environment.GetCommandLineArgs()[ai + 1]);
@@ -223,7 +226,7 @@ public partial class MainForm : Form
             if (kind is "open" or "start-app") Process.Start(new ProcessStartInfo(arg) { UseShellExecute = true });
             else if (kind == "run") Process.Start(new ProcessStartInfo(arg.Split(' ')[0], arg.Contains(' ') ? arg[(arg.IndexOf(' ') + 1)..] : "") { UseShellExecute = true });
         }
-        catch (Exception ex) { toast.Show("Konnte nicht öffnen: " + ex.Message, Theme.Red); }
+        catch (Exception ex) { Protokoll.Fehler("Öffnen: " + kind, ex); FehlerZeigen(FehlerTexte.OeffnenFehlgeschlagen()); }
     }
 
     void ToggleKeep(TaskItem t)
@@ -300,7 +303,7 @@ public partial class MainForm : Form
         RunEngine("scan", ok =>
         {
             if (ok && LoadReport()) { ShowPage("overview"); toast.Show($"Scan fertig  ·  Note {overall}", Theme.ScoreColor(overall)); YoumuAfterScan(); }
-            else { toast.Show("Scan fehlgeschlagen – siehe Protokoll", Theme.Red); youmu.Say("Scan abgebrochen – Grund steht im Protokoll.", Mascot.Mood.Worried); ShowPage("log"); }
+            else { youmu.Say("Scan abgebrochen – Grund steht im Protokoll.", Mascot.Mood.Worried); FehlerZeigen(FehlerTexte.ScanFehlgeschlagen()); }
         });
     }
 
@@ -321,7 +324,7 @@ public partial class MainForm : Form
         var steps = chosen.SelectMany(t => t.Active.Select(m => (Id: t.PickOf(m), Label: $"{t.Title}>{(t.Members.Count > 1 ? m.STitle : "Ausführen")}", m.Bytes)))
             .GroupBy(x => x.Id).Select(g => (g.First().Id, g.First().Label, Bytes: g.Sum(x => x.Bytes), Count: g.Key.StartsWith("winget-all") ? UpdateCount() : 1)).ToList();
         try { File.WriteAllText(Path.Combine(WorkDir, "ids.json"), JsonSerializer.Serialize(steps.Select(x => x.Id)), new UTF8Encoding(false)); }
-        catch (Exception ex) { toast.Show("Konnte Auswahl nicht speichern: " + ex.Message, Theme.Red); return; }
+        catch (Exception ex) { Protokoll.Fehler("Umsetzen: Auswahl speichern", ex); FehlerZeigen(FehlerTexte.AuswahlNichtGespeichert()); return; }
         try { File.Delete(Path.Combine(WorkDir, "fixresults.json")); } catch (Exception ex) { Protokoll.Fehler("Umsetzen: alte Ergebnisse löschen", ex); }
         scanView.Mode = "fix";
         scanView.BeginFix(steps);
@@ -329,11 +332,13 @@ public partial class MainForm : Form
         youmu.Say($"Erledige {chosen.Count} Aufgaben – rund {Theme.Dur(scanView.Estimate().RemainSec)}.", Mascot.Mood.Busy);
         RunEngine("fix", complete =>
         {
+            bool gestoppt = stoppAngefordert;   // Nutzer hat »Vorgang stoppen« gewählt: Rest wurde nicht gestartet
             LoadFixResults();
             var outs = Outcomes(steps.Select(x => x.Id).ToList());
             int ok = outs.Count(o => o.State is "ok" or "reboot"), bad = outs.Count(o => o.State is "err" or "timeout");
             if (!complete) bad = Math.Max(1, bad);
-            youmu.Say(bad == 0 ? $"Fertig – {ok} erledigt!" : $"{ok} erledigt, {bad} mit Fehler (Gründe im Bericht).", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
+            complete &= !gestoppt;
+            youmu.Say(gestoppt ? $"Gestoppt – {ok} erledigt, der Rest wurde nicht gestartet." : bad == 0 ? $"Fertig – {ok} erledigt!" : $"{ok} erledigt, {bad} mit Fehler (Gründe im Bericht).", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
             RefreshTaskStatus(); BuildTasks();
             var file = WriteFixReport(outs, complete);
             if (ReportDialog.Show(this, outs, complete, file)) StartScan();
@@ -548,7 +553,7 @@ public partial class MainForm : Form
             File.WriteAllText(Path.Combine(WorkDir, "undo-ids.json"), JsonSerializer.Serialize(ids), new UTF8Encoding(false));
             File.Delete(Path.Combine(WorkDir, "fixresults.json")); // sonst zählen Ergebnisse vom letzten Umsetzen mit
         }
-        catch (Exception ex) { toast.Show("Konnte Auswahl nicht speichern: " + ex.Message, Theme.Red); return; }
+        catch (Exception ex) { Protokoll.Fehler("Rückgängig: Auswahl speichern", ex); FehlerZeigen(FehlerTexte.AuswahlNichtGespeichert()); return; }
         RunEngine("undo", _ =>
         {
             LoadFixResults();
@@ -566,6 +571,8 @@ public partial class MainForm : Form
     List<FixOutcome> Outcomes(List<string> ids)
     {
         var res = new List<FixOutcome>();
+        fixResults.TryGetValue("restore-point", out var punkt);
+        if (ReportDialog.PunktZeile(punkt, ids) is { } warnung) res.Add(warnung);
         for (int i = 0; i < ids.Count; i++)
         {
             var s = i < scanView.Steps.Count ? scanView.Steps[i] : null;

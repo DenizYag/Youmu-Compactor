@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Youmu Compactor – Anleitung</title>
+<style>
+	/* Farben wie im Programm (Theme.cs): Nachtblau, Silber, Geister-Jade, Kirschblüte */
+	:root {
+		--bg: #090c1b; --flaeche: #0f1428; --flaeche2: #161d38; --hover: #1e2748; --linie: #3a4878;
+		--schrift: #eef2fc; --grau: #929cc0; --silber: #ced6ea;
+		--jade: #6ee8c4; --bluete: #ff8abc; --gelb: #ffc43d; --rot: #ff6070; --violett: #a0aaff;
+		--font: "Segoe UI", sans-serif; --mono: Consolas, monospace;
+		--a1: 4px; --a2: 8px; --a3: 16px; --a4: 24px; --a5: 40px;
+	}
+	* { box-sizing: border-box; }
+	html { scroll-behavior: smooth; scroll-padding-top: 16px; }
+	body { margin: 0; background: var(--bg); color: var(--schrift); font: 400 16px/1.6 var(--font); }
+	.seite { max-width: 820px; margin: 0 auto; padding: var(--a4) var(--a3) var(--a5); }
+	p, li { max-width: 70ch; text-wrap: pretty; }
+	h1, h2, h3 { text-wrap: balance; font-weight: 600; margin: 0; }
+	h1 { font-size: 24px; line-height: 1.25; }
+	h2 { font-size: 18px; line-height: 1.35; margin-top: var(--a5); padding-bottom: var(--a2); border-bottom: 1px solid var(--linie); color: var(--jade); }
+	h3 { font-size: 16px; line-height: 1.4; }
+	p { margin: var(--a2) 0 var(--a3); }
+	ul, ol { margin: var(--a2) 0 var(--a3); padding-left: 22px; }
+	li { margin-bottom: var(--a1); }
+	a { color: var(--jade); }
+	a:hover { color: var(--silber); }
+	:focus-visible { outline: 2px solid var(--jade); outline-offset: 2px; }
+	.sprung { position: absolute; left: var(--a2); top: -48px; background: var(--jade); color: var(--bg); padding: var(--a2) var(--a3); border-radius: 6px; z-index: 5; }
+	.sprung:focus { top: var(--a2); }
+	.unter { color: var(--grau); margin-top: var(--a1); }
+	code, .pfad { font-family: var(--mono); font-size: 14px; overflow-wrap: anywhere; background: var(--flaeche2); border: 1px solid var(--linie); border-radius: 4px; padding: 0 5px; }
+	.knopf { display: inline-block; font-size: 14px; font-weight: 600; border: 1px solid var(--linie); border-radius: 6px; padding: 0 8px; background: var(--flaeche2); color: var(--silber); white-space: nowrap; }
+	nav { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 8px; padding: var(--a2) var(--a3); margin: var(--a3) 0; }
+	nav ol { margin: var(--a1) 0; columns: 2; column-gap: var(--a4); }
+	nav li { break-inside: avoid; }
+	.hinweis, .gut, .achtung { border: 1px solid var(--linie); border-radius: 8px; padding: var(--a2) var(--a3); margin: var(--a3) 0; max-width: 70ch; background: var(--flaeche2); }
+	.hinweis p, .gut p, .achtung p { margin: var(--a1) 0; }
+	.gut { border-color: var(--jade); }
+	.achtung { border-color: var(--gelb); }
+	.schritt { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 12px; padding: var(--a3); margin: var(--a3) 0; break-inside: avoid; }
+	.schritt h3 { color: var(--jade); display: flex; align-items: center; gap: var(--a2); }
+	.schritt h3 span { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: var(--jade); color: var(--bg); font-size: 14px; font-variant-numeric: tabular-nums; }
+	.schritt p { margin: var(--a2) 0; }
+	.bild { margin: var(--a2) 0; }
+	.bild svg { display: block; width: 100%; max-width: 560px; height: auto; margin: 0 auto; }
+	.bildtext { color: var(--grau); font-size: 14px; text-align: center; margin: var(--a1) 0 0; max-width: none; }
+	table { border-collapse: collapse; margin: var(--a2) 0 var(--a3); width: 100%; font-size: 14px; line-height: 1.45; }
+	th, td { border: 1px solid var(--linie); padding: 6px 10px; text-align: left; vertical-align: top; }
+	th { background: var(--flaeche2); font-size: 13px; line-height: 1.4; }
+	td:first-child { white-space: nowrap; }
+	.tabelle { overflow-x: auto; }
+	details { border: 1px solid var(--linie); border-radius: 8px; padding: var(--a2) var(--a3); margin: var(--a2) 0; background: var(--flaeche); }
+	summary { cursor: pointer; font-weight: 600; color: var(--silber); }
+	details[open] summary { margin-bottom: var(--a2); }
+	footer { margin-top: var(--a5); color: var(--grau); font-size: 12px; line-height: 1.4; }
+
+	/* Zeichnungen */
+	svg text { font-family: var(--font); font-size: 12px; fill: var(--schrift); }
+	svg .klein { font-size: 12px; fill: var(--grau); }
+	svg .fett { font-weight: 600; }
+	svg .fenster { fill: var(--bg); stroke: var(--linie); stroke-width: 1.5; }
+	svg .leiste { fill: var(--flaeche); stroke: var(--linie); }
+	svg .karte { fill: var(--flaeche2); stroke: var(--linie); }
+	svg .kn { fill: var(--flaeche2); stroke: var(--jade); stroke-width: 1.5; }
+	svg .kn-gross { fill: var(--jade); }
+	svg .kn-gross + text, svg .dunkel { fill: var(--bg); font-weight: 600; }
+	svg .balkenhg { fill: var(--flaeche2); stroke: var(--linie); }
+	svg .balken { fill: var(--jade); }
+	svg .haken { fill: none; stroke: var(--jade); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+	svg .kasten { fill: var(--bg); stroke: var(--jade); stroke-width: 1.5; }
+	svg .zeiger { fill: var(--schrift); stroke: var(--bg); stroke-width: 1; }
+	svg .jade { fill: var(--jade); }
+	svg .gelb { fill: var(--gelb); }
+	svg .bluete { fill: var(--bluete); }
+
+	/* Bewegung: ruhig, in Schleife, abschaltbar */
+	@keyframes fuellen { 0%, 22% { width: 0; } 80%, 100% { width: 288px; } }
+	@keyframes klick { 0%, 6% { transform: translate(110px, 50px); } 20% { transform: translate(0, 0); } 26% { transform: translate(0, 2px) scale(.92); } 34%, 100% { transform: translate(0, 0); } }
+	@keyframes abwaehlen { 0%, 35% { opacity: 1; } 45%, 100% { opacity: 0; } }
+	@keyframes zeigerliste { 0%, 15% { transform: translate(120px, 60px); } 30%, 100% { transform: translate(0, 0); } }
+	@keyframes druecken { 0%, 25% { transform: translate(100px, 60px); } 45%, 100% { transform: translate(0, 0); } }
+	@keyframes fragen { 0%, 50% { opacity: 0; } 60%, 100% { opacity: 1; } }
+	@keyframes pulsieren { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+	.a-bar { animation: fuellen 6s ease-in-out infinite; }
+	.a-klick { animation: klick 6s ease-in-out infinite; }
+	.a-weg { animation: abwaehlen 5s ease-in-out infinite; }
+	.a-liste { animation: zeigerliste 5s ease-in-out infinite; }
+	.a-druck { animation: druecken 6s ease-in-out infinite; }
+	.a-frage { animation: fragen 6s ease-in-out infinite; }
+	.a-puls { animation: pulsieren 2.4s ease-in-out infinite; }
+	@media (prefers-reduced-motion: reduce) { * { animation: none !important; scroll-behavior: auto !important; } svg .a-bar { width: 288px; } svg .a-frage { opacity: 1; } }
+
+	@media (max-width: 639px) {
+		.seite { padding: var(--a3) 12px var(--a4); }
+		nav ol { columns: 1; }
+		td:first-child { white-space: normal; }
+	}
+	@media print { body { background: #fff; color: #000; } }
+</style>
+</head>
+<body>
+<a class="sprung" href="#inhalt">Zum Inhalt springen</a>
+<div class="seite">
+<header>
+	<h1>Youmu Compactor – Anleitung</h1>
+	<p class="unter">Räumt Windows auf, hält C: frei und zeigt, was am PC nicht stimmt. Stand: Version 3.1.0 (in Arbeit).</p>
+</header>
+
+<nav aria-label="Inhalt">
+	<strong>Inhalt</strong>
+	<ol>
+		<li><a href="#kurz">Kurz erklärt</a></li>
+		<li><a href="#vorbereiten">Vorbereiten</a></li>
+		<li><a href="#schritte">Aufräumen in 5 Schritten</a></li>
+		<li><a href="#seiten">Die Seiten der App</a></li>
+		<li><a href="#rueckgaengig">Rückgängig machen</a></li>
+		<li><a href="#tastatur">Tastatur</a></li>
+		<li><a href="#datenschutz">Datenschutz und Netz</a></li>
+		<li><a href="#ordner">Dateien und Ordner</a></li>
+		<li><a href="#probleme">Wenn etwas nicht klappt</a></li>
+	</ol>
+</nav>
+
+<main id="inhalt">
+
+<section aria-labelledby="kurz">
+<h2 id="kurz">1. Kurz erklärt</h2>
+<p>Der Youmu Compactor prüft den PC in etwa 35 Schritten und zeigt das Ergebnis als Liste in einfachen Worten. Du wählst aus, was erledigt werden soll. Ohne deine Bestätigung ändert das Programm nichts.</p>
+<ul>
+	<li>Löscht temporäre Dateien, Zwischenspeicher, alte Installationsprogramme und den Papierkorb.</li>
+	<li>Hält mindestens 20&nbsp;% von C: frei: Spiele und große Dateien ziehen auf ein anderes Laufwerk um.</li>
+	<li>Aktualisiert Programme über winget und entfernt Programme, die du nie benutzt.</li>
+	<li>Schaltet Telemetrie, Werbe-Apps, Widgets und unnötige Dienste ab.</li>
+	<li>Prüft Treiber, BIOS, Arbeitsspeicher, Temperaturen und den Zustand der Laufwerke.</li>
+</ul>
+<div class="achtung">
+	<p><strong>Nicht alles lässt sich zurücknehmen.</strong> Gelöschte Dateien, Deinstallationen und Updates sind danach weg. Welche Änderungen zurückgehen, steht unter <a href="#rueckgaengig">Rückgängig machen</a>.</p>
+</div>
+</section>
+
+<section aria-labelledby="vorbereiten">
+<h2 id="vorbereiten">2. Vorbereiten</h2>
+<ol>
+	<li><strong>Datei laden.</strong> <code>Youmu-Compactor.exe</code> von der Seite „Releases“ des Projekts auf GitHub herunterladen. Eine Installation ist nicht nötig. Es läuft auf jedem 64-Bit-Windows 10 oder 11.</li>
+	<li><strong>Starten.</strong> Doppelklick auf die Datei. Das Programm fragt nach Administratorrechten und startet sich damit selbst. Ohne Administrator fehlen Prüfungen und vieles lässt sich nicht beheben.</li>
+	<li><strong>Warnung von Windows.</strong> Die Datei ist nicht signiert. Zeigt SmartScreen eine Warnung, auf <span class="knopf">Weitere Informationen</span> und dann auf <span class="knopf">Trotzdem ausführen</span> klicken.</li>
+	<li><strong>Offene Arbeit speichern.</strong> Beim Aufräumen laufen Updates und Deinstallationen. Dokumente vorher speichern, Spiele und Downloads beenden.</li>
+</ol>
+<div class="gut">
+	<p>Vor Systemänderungen legt das Programm einen Wiederherstellungspunkt an. Windows erlaubt nur einen Punkt in 24&nbsp;Stunden. Gab es schon einen, gilt dieser.</p>
+</div>
+</section>
+
+<section aria-labelledby="schritte">
+<h2 id="schritte">3. Aufräumen in 5 Schritten</h2>
+
+<article class="schritt" aria-labelledby="s1">
+	<h3 id="s1"><span>1</span> Scan starten</h3>
+	<p>Auf der Seite <strong>Übersicht</strong> auf <span class="knopf">VOLLSTÄNDIGER SCAN</span> klicken. Der Scan dauert meist ein bis zwei Minuten. Die Seite <strong>Scan</strong> zeigt jeden Schritt und die geschätzte Restzeit. Die Zeit wird mit jedem Lauf genauer.</p>
+	<div class="bild">
+		<svg viewBox="0 0 400 190" role="img" aria-label="Der Mauszeiger klickt auf VOLLSTÄNDIGER SCAN, danach füllt sich ein Fortschrittsbalken.">
+			<rect class="fenster" x="6" y="6" width="388" height="178" rx="10"/>
+			<rect class="leiste" x="6" y="6" width="388" height="26" rx="10"/>
+			<text x="18" y="24" class="fett">Youmu Compactor</text>
+			<g class="a-puls"><rect class="kn" x="40" y="56" width="320" height="38" rx="8"/></g>
+			<text x="200" y="80" text-anchor="middle" class="fett">VOLLSTÄNDIGER SCAN</text>
+			<text x="40" y="124" class="klein">Scan läuft …</text>
+			<rect class="balkenhg" x="40" y="132" width="320" height="14" rx="7"/>
+			<rect class="balken a-bar" x="46" y="135" width="0" height="8" rx="4"/>
+			<g class="a-klick"><path class="zeiger" d="M250 66 l0 22 l6 -5 l4 9 l4 -2 l-4 -9 l8 0 z"/></g>
+		</svg>
+		<p class="bildtext">Klick auf den Scan-Knopf, danach läuft der Balken.</p>
+	</div>
+</article>
+
+<article class="schritt" aria-labelledby="s2">
+	<h3 id="s2"><span>2</span> Ergebnis ansehen</h3>
+	<p>Nach dem Scan zeigt die <strong>Übersicht</strong> eine Note von 0 bis 100 und die Werte je Bereich. Je höher die Note, desto weniger ist zu tun. Wer ohne Administrator gestartet hat, sieht dort den Knopf <span class="knopf">ALS ADMIN NEU STARTEN</span>.</p>
+</article>
+
+<article class="schritt" aria-labelledby="s3">
+	<h3 id="s3"><span>3</span> Aufgaben prüfen</h3>
+	<p>Auf der Seite <strong>Aufgaben</strong> steht, was gefunden wurde und was das Programm tun würde. Ein Klick auf eine Zeile klappt Einzelheiten auf. Mit dem Kästchen links bestimmst du, was mitläuft. Alles andere bleibt unberührt.</p>
+	<ul>
+		<li><span class="knopf">Behalten, nicht mehr vorschlagen</span> merkt sich: Das soll bleiben, kommt nicht wieder in die Liste.</li>
+		<li><span class="knopf">Technische Details</span> zeigt, was genau passiert.</li>
+		<li>Bei <strong>Admin nötig</strong> braucht der Punkt Administratorrechte.</li>
+	</ul>
+	<div class="bild">
+		<svg viewBox="0 0 400 170" role="img" aria-label="Eine Aufgabenliste: bei einer Zeile wird das Häkchen entfernt, sie bleibt damit unberührt.">
+			<rect class="fenster" x="6" y="6" width="388" height="158" rx="10"/>
+			<rect class="karte" x="22" y="22" width="356" height="40" rx="8"/>
+			<rect class="kasten" x="34" y="34" width="16" height="16" rx="3"/>
+			<path class="haken" d="M37 42 l4 4 l7 -9"/>
+			<text x="62" y="47">Temporäre Dateien löschen</text>
+			<rect class="karte" x="22" y="70" width="356" height="40" rx="8"/>
+			<rect class="kasten" x="34" y="82" width="16" height="16" rx="3"/>
+			<path class="haken a-weg" d="M37 90 l4 4 l7 -9"/>
+			<text x="62" y="95">Programm nie benutzt: deinstallieren</text>
+			<rect class="karte" x="22" y="118" width="356" height="34" rx="8"/>
+			<rect class="kasten" x="34" y="127" width="16" height="16" rx="3"/>
+			<path class="haken" d="M37 135 l4 4 l7 -9"/>
+			<text x="62" y="140">Programme aktualisieren</text>
+			<g class="a-liste"><path class="zeiger" d="M40 88 l0 22 l6 -5 l4 9 l4 -2 l-4 -9 l8 0 z"/></g>
+		</svg>
+		<p class="bildtext">Häkchen weg: Dieser Punkt wird nicht ausgeführt.</p>
+	</div>
+</article>
+
+<article class="schritt" aria-labelledby="s4">
+	<h3 id="s4"><span>4</span> Erledigen</h3>
+	<p>Auf <span class="knopf">PROBLEME BEHEBEN</span> klicken (Übersicht) oder auf der Seite Aufgaben den Knopf mit der Zahl benutzen. Es erscheint eine Übersicht mit der geschätzten Dauer. Der Fokus steht beim Öffnen auf <span class="knopf">Abbrechen</span>, damit ein versehentliches Enter nichts startet. Mit <span class="knopf">Los geht's</span> beginnt die Arbeit.</p>
+	<p>Während des Laufs gibt es zwei Knöpfe:</p>
+	<ul>
+		<li><span class="knopf">Überspringen</span> bricht nur den aktuellen Schritt ab, der Rest läuft weiter. Hängt ein Schritt von selbst (Windows Update tut das gern), wird er automatisch übersprungen.</li>
+		<li><span class="knopf">Abbrechen</span> fragt nach. Beim Scan endet der Vorgang sofort. Beim Erledigen und Rückgängig läuft der aktuelle Schritt noch zu Ende, danach startet nichts Neues. Ein zweiter Klick (<span class="knopf">Sofort beenden</span>) bricht auch den laufenden Schritt hart ab. Was schon erledigt ist, bleibt erledigt.</li>
+	</ul>
+	<div class="bild">
+		<svg viewBox="0 0 400 190" role="img" aria-label="Klick auf PROBLEME BEHEBEN, danach fragt ein Fenster nach der Bestätigung mit Los geht's.">
+			<rect class="fenster" x="6" y="6" width="388" height="178" rx="10"/>
+			<rect class="kn-gross" x="40" y="26" width="320" height="44" rx="8"/>
+			<text x="200" y="53" text-anchor="middle" class="dunkel">PROBLEME BEHEBEN</text>
+			<g class="a-frage">
+				<rect class="karte" x="70" y="88" width="260" height="84" rx="10"/>
+				<text x="86" y="110" class="fett">Dauert etwa 4 Minuten</text>
+				<rect class="balkenhg" x="86" y="138" width="100" height="22" rx="6"/>
+				<text x="136" y="154" text-anchor="middle" class="klein">Abbrechen</text>
+				<rect class="kn-gross" x="200" y="138" width="114" height="22" rx="6"/>
+				<text x="257" y="154" text-anchor="middle" class="dunkel">Los geht's</text>
+			</g>
+			<g class="a-druck"><path class="zeiger" d="M300 40 l0 22 l6 -5 l4 9 l4 -2 l-4 -9 l8 0 z"/></g>
+		</svg>
+		<p class="bildtext">Erst klicken, dann bestätigen.</p>
+	</div>
+</article>
+
+<article class="schritt" aria-labelledby="s5">
+	<h3 id="s5"><span>5</span> Bericht lesen</h3>
+	<p>Am Ende erscheint „Dein Bericht“: was geklappt hat, was nicht und warum. Bei Fehlern gibt es eine Websuche nach der Lösung (Bing, öffnet im Browser). Drei Knöpfe stehen zur Wahl:</p>
+	<ul>
+		<li><span class="knopf">Textbericht öffnen</span> öffnet die Berichtsdatei.</li>
+		<li><span class="knopf">Später</span> schließt den Bericht. Die Aufgabenliste bleibt.</li>
+		<li><span class="knopf">Neu scannen</span> prüft den PC erneut und zeigt den neuen Stand.</li>
+	</ul>
+</article>
+</section>
+
+<section aria-labelledby="seiten">
+<h2 id="seiten">4. Die Seiten der App</h2>
+<p>Links in der Leiste stehen sechs Seiten.</p>
+<div class="tabelle">
+<table>
+	<thead><tr><th scope="col">Seite</th><th scope="col">Was sie zeigt</th></tr></thead>
+	<tbody>
+		<tr><td>Übersicht</td><td>Note, Werte je Bereich, Verlauf früherer Scans, Knöpfe für Scan und Beheben.</td></tr>
+		<tr><td>Scan</td><td>Jeder Schritt mit Zeit und Ergebnis, auch beim Erledigen. Hier sitzen <span class="knopf">Überspringen</span> und <span class="knopf">Abbrechen</span>.</td></tr>
+		<tr><td>Aufgaben</td><td>Alle Funde, nach Bereichen gruppiert. Hier wählst du aus, was passiert.</td></tr>
+		<tr><td>Sensoren</td><td>Temperaturen, Lüfter, Takt und Auslastung live. Der <span class="knopf">Belastungstest  60 s</span> lastet alle CPU-Kerne eine Minute voll aus, die Lüfter werden laut. Er lässt sich jederzeit abbrechen.</td></tr>
+		<tr><td>Rückgängig</td><td>Liste der Änderungen, die sich zurücknehmen lassen.</td></tr>
+		<tr><td>Protokoll</td><td>Textliste dessen, was das Programm gerade tut. Hier stehen auch Fehlergründe.</td></tr>
+	</tbody>
+</table>
+</div>
+<details>
+	<summary>CPU-Temperatur fehlt</summary>
+	<p>Windows liefert bei vielen Prozessoren keine Temperatur. Auf der Seite Sensoren bietet <span class="knopf">Core Temp installieren</span> Abhilfe. Das Programm Core Temp (Hersteller Alcpu) wird nur nach deiner Zustimmung per winget installiert. Seine Lizenzbedingungen gelten dann. Ohne Zustimmung passiert nichts.</p>
+</details>
+</section>
+
+<section aria-labelledby="rueckgaengig">
+<h2 id="rueckgaengig">5. Rückgängig machen</h2>
+<p>Auf der Seite <strong>Rückgängig</strong> Kästchen setzen und <span class="knopf">Rückgängig machen</span> klicken. Nach der Rückfrage geht das Programm zum vorherigen Stand zurück.</p>
+<div class="tabelle">
+<table>
+	<thead><tr><th scope="col">Geht zurück</th><th scope="col">Geht nicht zurück</th></tr></thead>
+	<tbody><tr>
+		<td>
+			Geänderte Einstellungen in der Registry<br>
+			Dienste (Starttyp)<br>
+			Abgeschaltete geplante Aufgaben<br>
+			Der frühere Energieplan<br>
+			Abgeschaltete Windows-Komponenten<br>
+			Verschobene Spiele und Dateien (zurück an den alten Ort)
+		</td>
+		<td>
+			Gelöschte Dateien, Zwischenspeicher, Papierkorb<br>
+			Deinstallierte Programme und Apps<br>
+			Programm- und Windows-Updates<br>
+			Ruhezustand, TRIM, Auslagerungsdatei<br>
+			Firewall, SMBv1, Gastkonto, Netzwerk-Reset<br>
+			Verschobene Benutzerordner, gelöschte alte Kopien
+		</td>
+	</tr></tbody>
+</table>
+</div>
+<p>Was nicht zurückgeht, trägt im Bericht den Hinweis „Nicht über Rückgängig zurückholbar“. Als Sicherung bleibt der Wiederherstellungspunkt aus Windows (Systemsteuerung, „Wiederherstellung“). Er stellt Systemdateien und Einstellungen zurück, nicht aber gelöschte persönliche Dateien.</p>
+<p>Die Rückgängig-Liste einer älteren Version wird nicht übernommen. Diese Änderungen lassen sich nur über Windows zurücknehmen.</p>
+</section>
+
+<section aria-labelledby="tastatur">
+<h2 id="tastatur">6. Tastatur</h2>
+<p>Alles ist ohne Maus erreichbar. Tab springt zum nächsten Bedienelement, Umschalt+Tab zurück.</p>
+<div class="tabelle">
+<table>
+	<thead><tr><th scope="col">Taste</th><th scope="col">Wirkung</th></tr></thead>
+	<tbody>
+		<tr><td>Enter oder Leertaste</td><td>Knopf auslösen</td></tr>
+		<tr><td>Pfeil hoch, runter</td><td>In der Aufgabenliste eine Zeile weiter</td></tr>
+		<tr><td>Bild hoch, Bild runter, Pos1, Ende</td><td>In der Aufgabenliste weit springen</td></tr>
+		<tr><td>Leertaste</td><td>Aufgabe an- oder abwählen</td></tr>
+		<tr><td>Enter</td><td>Aufgabe aufklappen oder zuklappen, Bereich öffnen oder schließen</td></tr>
+		<tr><td>Pfeil links, rechts</td><td>In den Fensterknöpfen oben wechseln</td></tr>
+		<tr><td>Esc</td><td>Fenster und Fragen schließen (bei „Los geht's“ wie Abbrechen)</td></tr>
+	</tbody>
+</table>
+</div>
+</section>
+
+<section aria-labelledby="datenschutz">
+<h2 id="datenschutz">7. Datenschutz und Netz</h2>
+<p>Es gibt kein Konto, keine Anmeldung und keine Übertragung an den Entwickler. Berichte und Protokolle bleiben auf dem PC. Das Netz wird nur so benutzt:</p>
+<div class="tabelle">
+<table>
+	<thead><tr><th scope="col">Wann</th><th scope="col">Was</th></tr></thead>
+	<tbody>
+		<tr><td>Beim Scan</td><td>Verbindungstest per Ping an den Router sowie an 1.1.1.1 und 8.8.8.8. Es werden nur Testpakete gesendet, keine Daten.</td></tr>
+		<tr><td>Beim Scan und Erledigen</td><td>winget und Windows Update suchen und laden Updates von Microsoft und den Herstellern.</td></tr>
+		<tr><td>Nur nach Klick auf einen Link</td><td>Der Browser öffnet eine Bing-Suche oder eine Herstellerseite. Die Suche enthält Namen von Programmen, Treibern oder deiner Hardware.</td></tr>
+		<tr><td>Nur nach Zustimmung</td><td>Core Temp wird per winget geladen und installiert.</td></tr>
+	</tbody>
+</table>
+</div>
+<p>Berichte enthalten Listen deiner Programme und Spiele. Wer sie weitergibt, gibt diese Listen mit.</p>
+</section>
+
+<section aria-labelledby="ordner">
+<h2 id="ordner">8. Dateien und Ordner</h2>
+<div class="tabelle">
+<table>
+	<thead><tr><th scope="col">Was</th><th scope="col">Wo</th></tr></thead>
+	<tbody>
+		<tr><td>Berichte und Protokoll (mit Administrator)</td><td><span class="pfad">%ProgramData%\YoumuCompactor\&lt;Benutzer-Kennung&gt;</span>, nur Administratoren dürfen dort schreiben. Der Grund: Das Programm führt dort Skripte mit Administratorrechten aus.</td></tr>
+		<tr><td>Berichte und Protokoll (ohne Administrator)</td><td><span class="pfad">%LOCALAPPDATA%\YoumuCompactor</span></td></tr>
+		<tr><td>Textberichte</td><td>Unterordner <span class="pfad">reports</span> des jeweiligen Ordners</td></tr>
+		<tr><td>Eigene Maskottchen-Bilder</td><td><span class="pfad">%LOCALAPPDATA%\YoumuCompactor</span>: <span class="pfad">mascot.png</span> und bis zu 8 weitere PNGs im Unterordner <span class="pfad">figuren</span></td></tr>
+	</tbody>
+</table>
+</div>
+<p>Zum Öffnen: Windows-Taste + R drücken, den Pfad eintippen und Enter drücken.</p>
+</section>
+
+<section aria-labelledby="probleme">
+<h2 id="probleme">9. Wenn etwas nicht klappt</h2>
+<details>
+	<summary>Der Scan bricht ab</summary>
+	<p>Die Seite Protokoll nennt den Grund. Meist hilft es, das Programm neu zu starten und den Scan zu wiederholen.</p>
+</details>
+<details>
+	<summary>Ein Programm lässt sich nicht aktualisieren</summary>
+	<p>Das Programm läuft vermutlich noch. Es schließen und neu scannen. Der Bericht nennt den Grund und einen Vorschlag.</p>
+</details>
+<details>
+	<summary>Eine Aufgabe steht in Rot</summary>
+	<p>Der Schritt ist fehlgeschlagen oder hat zu lange gedauert. Der Bericht nennt den Grund. Alles andere läuft weiter. Nach der Ursache neu scannen.</p>
+</details>
+<details>
+	<summary>Eine Aufgabe fehlt in der Liste</summary>
+	<p>Du hast sie mit <span class="knopf">Behalten, nicht mehr vorschlagen</span> ausgeblendet. In der Liste lässt sie sich über <span class="knopf">Wieder vorschlagen</span> zurückholen.</p>
+</details>
+<details>
+	<summary>Windows warnt vor der Datei</summary>
+	<p>Siehe <a href="#vorbereiten">Vorbereiten</a>, Schritt 3. Die Datei ist nicht signiert, deshalb fragt Windows nach.</p>
+</details>
+</section>
+
+</main>
+<footer>Youmu Compactor. Fan-Projekt zu Touhou Project, nicht verbunden mit Team Shanghai Alice. Youmu Konpaku &copy; ZUN / Team Shanghai Alice.</footer>
+</div>
+</body>
+</html>

@@ -18,11 +18,11 @@ The UI is in German.
 - Turns off telemetry, ad apps, widgets and unneeded services.
 - Lists drivers with version, date and age, with a link to the vendor. Reads your mainboard model, revision and BIOS version and links the support page.
 - Checks RAM, Resizable BAR, XMP, temperatures and drive health.
-- Sets a restore point first. Almost everything can be undone.
+- Sets a Windows restore point before system changes. Only some changes can be undone from the app (settings, services, scheduled tasks, power plan, optional Windows features, moved games and files). Deleted files, uninstalled programs and updates are gone for good; the report marks them.
 
-Nothing runs without your OK, and you can untick any item.
+Core Temp (for the CPU temperature) is installed only if you agree. Nothing runs without your OK, and you can untick any item.
 
-While it works you get a time estimate that learns from real runs, progress in the taskbar, and a **Überspringen** button. If a step stops doing anything (Windows Update likes to do that), it gets skipped on its own. At the end there's a report with what failed and why.
+The whole app works with the keyboard. While it works you get a time estimate that learns from real runs, progress in the taskbar, and a **Überspringen** button and a **Abbrechen** button (a scan stops at once; fix and undo stop after the running step; finished steps stay done). If a step stops doing anything (Windows Update likes to do that), it gets skipped on its own. At the end there's a report with what failed and why.
 
 ## Download
 
@@ -43,7 +43,30 @@ The exe is not kept in the repo; publish it as a Release asset. The version come
 
 Run `dist/Youmu-Compactor.exe` as admin. Without admin some checks are skipped.
 
-Reports and logs go to `%LOCALAPPDATA%\YoumuCompactor`.
+Tests (xUnit; they never start a scan or a fix):
+
+```
+dotnet test tests --artifacts-path <temp folder>
+```
+
+### Where files go
+
+- With admin rights: reports and logs in `%ProgramData%\YoumuCompactor\<user SID>`. Only administrators can write there, because the elevated engine runs its scripts from this folder.
+- Without admin rights: `%LOCALAPPDATA%\YoumuCompactor`.
+- Your own mascot images always stay in `%LOCALAPPDATA%\YoumuCompactor` (see below).
+
+## Privacy and network access
+
+No account, no telemetry, nothing is sent to the author. Reports stay on the PC; they list your installed programs and games.
+
+- Scan: pings to your router, 1.1.1.1 and 8.8.8.8 (test packets only).
+- Scan and fix: `winget` and Windows Update talk to Microsoft and the vendors.
+- Only when you click a link: your browser opens a Bing search or a vendor page. The search text holds program, driver or hardware names.
+- Only if you agree: Core Temp is installed through `winget` (package `ALCPU.CoreTemp`, its own license applies).
+
+## Documentation
+
+The German user guide is `app/Anleitung.html`; it is built into the exe. The change log is `docs/AENDERUNGEN.md`.
 
 ### Mascot images
 

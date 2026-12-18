@@ -109,10 +109,11 @@ function Set-RegTracked([string]$Path, [string]$Name, $Value, [string]$Type, [st
     $existed = $false; $old = $null; $oldType = $null
     if (Test-Path -LiteralPath $Path) {
         $k = Get-Item -LiteralPath $Path
-        if ($k.GetValueNames() -contains $Name) { $existed = $true; $old = $k.GetValue($Name); $oldType = "$($k.GetValueKind($Name))" }
-    } else { New-Item -Path $Path -Force | Out-Null }
+        # Unausgewertet lesen: bei ExpandString soll »Rückgängig« %Variablen% wieder so schreiben, nicht ihren Wert
+        if ($k.GetValueNames() -contains $Name) { $existed = $true; $old = $k.GetValue($Name, $null, 'DoNotExpandEnvironmentNames'); $oldType = "$($k.GetValueKind($Name))" }
+    } else { New-Item -Path $Path -Force -ErrorAction Stop | Out-Null }
     if (-not $Type) { $Type = 'DWord' }
-    New-ItemProperty -LiteralPath $Path -Name $Name -Value $Value -PropertyType $Type -Force | Out-Null
+    New-ItemProperty -LiteralPath $Path -Name $Name -Value $Value -PropertyType $Type -Force -ErrorAction Stop | Out-Null   # Fehler hier = kein Rückgängig-Eintrag
     Add-Undo @{ kind = 'reg'; label = $Label; path = $Path; name = $Name; existed = $existed; old = $old; oldType = $oldType; new = $Value }
 }
 
@@ -127,18 +128,28 @@ function Invoke-Tweak([string]$Id) {
 function Invoke-Undo([string[]]$Uids) {
     $Sync.State = 'fixing'
     $list = @(Get-UndoList)
-    foreach ($e in $list) {
+    # Neuester Eintrag zuerst: wurde ein Fix mehrfach angewendet, steht am Ende der Originalwert (die Einträge sind dieselben Objekte wie in $list)
+    $rueckwaerts = @($list); [array]::Reverse($rueckwaerts)
+    $stopp = $false
+    foreach ($e in $rueckwaerts) {
         if ($Uids -notcontains $e.uid -or $e.undone) { continue }
+        # Stopp-Marke wie in Invoke-Fixes: der laufende Eintrag wird nie abgebrochen, die übrigen werden nicht mehr angefasst
+        if (-not $stopp -and (Test-StoppMarke)) { $stopp = $true; Write-PcLog 'Stopp angefordert – die übrigen Einträge bleiben unverändert' }
+        if ($stopp) { $Sync.FixResults[$e.uid] = @{ ok = $false; msg = 'Abgebrochen – nicht rückgängig gemacht'; skipped = $true }; continue }
         try {
             switch ($e.kind) {
                 'reg' {
                     if ($e.existed) {
                         $val = $e.old
                         if ($e.oldType -eq 'Binary' -and $val -isnot [byte[]]) { $val = [byte[]]@($val | ForEach-Object { [byte]$_ }) }
-                        New-ItemProperty -LiteralPath $e.path -Name $e.name -Value $val -PropertyType $e.oldType -Force | Out-Null
-                    } else { Remove-ItemProperty -LiteralPath $e.path -Name $e.name -ErrorAction SilentlyContinue }
+                        New-ItemProperty -LiteralPath $e.path -Name $e.name -Value $val -PropertyType $e.oldType -Force -ErrorAction Stop | Out-Null
+                    } else {
+                        # Wert schon weg = Ausgangszustand; jeder andere Fehler zählt als nicht rückgängig gemacht
+                        $k = Get-Item -LiteralPath $e.path -ErrorAction SilentlyContinue
+                        if ($k -and $k.GetValueNames() -contains $e.name) { Remove-ItemProperty -LiteralPath $e.path -Name $e.name -ErrorAction Stop }
+                    }
                 }
-                'service' { Set-Service -Name $e.name -StartupType $e.old }
+                'service' { Set-Service -Name $e.name -StartupType $e.old -ErrorAction Stop }
                 'powerplan' {
                     if ($e.name -notmatch '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$') { throw 'Ungültige Energieplan-Kennung' }
                     powercfg /setactive $e.name

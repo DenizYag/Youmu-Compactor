@@ -53,7 +53,14 @@ class Mascot : PaintedControl
         anim.Start();
     }
 
-    protected override void OnVisibleChanged(EventArgs e) { anim.Enabled = Visible; base.OnVisibleChanged(e); }
+    protected override void OnVisibleChanged(EventArgs e) { AnimUpdate(); base.OnVisibleChanged(e); }
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        if (FindForm() is { } f) f.SizeChanged += (_, _) => AnimUpdate(); // minimiert = Zeitgeber aus, Zurückholen = wieder an
+        AnimUpdate();
+    }
+    void AnimUpdate() => anim.Enabled = Visible && FindForm() is { WindowState: not FormWindowState.Minimized };
     protected override void Dispose(bool disposing) { if (disposing) anim.Dispose(); base.Dispose(disposing); }
 
     public void Say(string s, Mood m = Mood.Normal) { text = s ?? ""; mood = Infer(text, m); Invalidate(); }

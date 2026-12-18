@@ -372,13 +372,31 @@ class Toast : PaintedControl
 /// Punkte, die auf einen Neustart warten, Übersprungenes und ein Hinweis zu Updates.
 class ReportDialog : Form
 {
+    // Reihenfolge der Abschnitte im Bericht; »warn« = Hinweis ohne eigenen Schritt (Wiederherstellungspunkt fehlgeschlagen)
+    static readonly string[] Abschnitte = { "warn", "err", "timeout", "move", "reboot", "skip", "open" };
+
     static readonly Dictionary<string, (string Head, Color C)> Sec = new()
     {
-        ["err"] = ("NICHT GEKLAPPT", Theme.Red), ["timeout"] = ("ZEITLIMIT ERREICHT", Theme.Orange), ["skip"] = ("ÜBERSPRUNGEN", Theme.Mute),
+        ["warn"] = ("HINWEIS", Theme.Amber), ["err"] =("NICHT GEKLAPPT", Theme.Red), ["timeout"] = ("ZEITLIMIT ERREICHT", Theme.Orange), ["skip"] = ("ÜBERSPRUNGEN", Theme.Mute),
         ["reboot"] = ("WARTET AUF NEUSTART", Theme.Violet), ["move"] = ("VERSCHOBEN", Theme.Cyan), ["open"] = ("NICHT MEHR DRANGEKOMMEN", Theme.Dim),
     };
 
     static string Group(FixOutcome o) => o.State == "ok" && o.From.Length > 0 && o.To.Length > 0 ? "move" : o.State;
+
+    public const string PunktId = "restore-point";
+
+    /// Eigene Zeile für den Bericht, wenn der Wiederherstellungspunkt vor dem Umsetzen fehlschlug (ok = false); sonst null.
+    /// War »Wiederherstellungspunkt erstellen« selbst ein gewählter Schritt, steht sein Ergebnis schon in der Liste.
+    public static FixOutcome PunktZeile(FixResult punkt, IEnumerable<string> schritte)
+    {
+        if (punkt == null || punkt.Ok || schritte.Contains(PunktId)) return null;
+        var grund = punkt.Msg.Length > 0 ? punkt.Msg : "Es wurde kein Wiederherstellungspunkt erstellt.";
+        return new FixOutcome
+        {
+            Id = PunktId, Title = "Kein Wiederherstellungspunkt", State = "warn",
+            Msg = grund + "\nWas tun: Unter »Rückgängig« steht, was sich zurücksetzen lässt. Einen Wiederherstellungspunkt kannst du in Windows selbst anlegen."
+        };
+    }
 
     /// Zusammenfassung als Klartext (für reports\umsetzen-*.txt).
     public static string Text(List<FixOutcome> outs, bool complete)
@@ -386,7 +404,7 @@ class ReportDialog : Form
         var sb = new System.Text.StringBuilder();
         sb.AppendLine($"Youmu Compactor – Umsetzen am {DateTime.Now:dd.MM.yyyy HH:mm}");
         sb.AppendLine(Summary(outs, complete)).AppendLine();
-        foreach (var key in new[] { "err", "timeout", "move", "reboot", "skip", "open" })
+        foreach (var key in Abschnitte)
         {
             var items = outs.Where(o => Group(o) == key).ToList();
             if (items.Count == 0) continue;
@@ -416,7 +434,7 @@ class ReportDialog : Form
     static string Summary(List<FixOutcome> outs, bool complete)
     {
         int ok = outs.Count(o => o.State is "ok" or "reboot"), bad = outs.Count(o => o.State is "err" or "timeout"), skip = outs.Count(o => o.State == "skip"), boot = outs.Count(o => o.State == "reboot");
-        var s = $"{ok} von {outs.Count} erledigt";
+        var s = $"{ok} von {outs.Count(o => o.State != "warn")} erledigt";
         if (boot > 0) s += $" ({boot} {(boot == 1 ? "wirkt" : "wirken")} erst nach einem Neustart)";
         if (bad > 0) s += $", {bad} nicht geklappt";
         if (skip > 0) s += $", {skip} übersprungen";
@@ -436,7 +454,7 @@ class ReportDialog : Form
 
     ReportDialog(List<FixOutcome> outs, bool complete, string file)
     {
-        bool bad = outs.Any(o => o.State is "err" or "timeout") || !complete;
+        bool bad = outs.Any(o => o.State is "err" or "timeout" or "warn") || !complete;
         var accent = bad ? Theme.Amber : Theme.Lime;
         FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
         BackColor = Theme.Surface; ForeColor = Theme.Text; Font = Theme.Ui(10f); KeyPreview = true;
@@ -462,7 +480,7 @@ class ReportDialog : Form
 
         Load += (_, _) =>
         {
-            foreach (var key in new[] { "err", "timeout", "move", "reboot", "skip", "open" })
+            foreach (var key in Abschnitte)
             {
                 var items = outs.Where(o => Group(o) == key).ToList();
                 if (items.Count == 0) continue;
@@ -473,7 +491,7 @@ class ReportDialog : Form
                     Add(L(o.Title, titF, Theme.Text, 4));
                     if (key == "move") Add(L($"von  {o.From}\nnach  {o.To}", msgF, Theme.Cyan));
                     var msg = o.Msg.Length > 0 ? o.Msg : key switch { "skip" => "Übersprungen.", "reboot" => "Erledigt – wirkt nach dem nächsten Neustart.", "open" => "Wurde wegen des Abbruchs nicht mehr ausgeführt.", _ => "" };
-                    if (msg.Length > 0) Add(L(msg, msgF, key is "err" or "timeout" ? Theme.A(Theme.Amber, 230) : Theme.Mute));
+                    if (msg.Length > 0) Add(L(msg, msgF, key is "err" or "timeout" or "warn" ? Theme.A(Theme.Amber, 230) : Theme.Mute));
                     if (o.Url.Length > 0 && key is "err" or "timeout")
                     {
                         var url = o.Url;

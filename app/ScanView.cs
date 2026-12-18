@@ -68,13 +68,22 @@ class ScanView : Control, Deco.IBackdrop
         }
     }
 
+    protected override void OnVisibleChanged(EventArgs e) { AnimUpdate(); base.OnVisibleChanged(e); }
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        if (FindForm() is { } f) f.SizeChanged += (_, _) => AnimUpdate(); // minimiert = Zeitgeber aus, Zurückholen = wieder an
+        AnimUpdate();
+    }
+    void AnimUpdate() { anim.Enabled = Running && Visible && FindForm() is { WindowState: not FormWindowState.Minimized }; factorsCache = null; }
+
     public ScanView()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         BackColor = Theme.Bg;
         anim.Tick += (_, _) =>
         {
-            spin = (spin + 9) % 360;
+            spin = (spin + 9) % 360; factorsCache = null;
             if (++tick % 8 == 0) Invalidate(new Rectangle(0, 0, Width, Head));   // Kopf (Prozent, Zeiten) ~3×/s
             foreach (var r in live) Invalidate(r);
         };
@@ -146,7 +155,7 @@ class ScanView : Control, Deco.IBackdrop
 
     void Started()
     {
-        Start = DateTime.Now; Running = true; scrollY = 0; anim.Start(); BtnCancel.Visible = BtnSkip.Visible = true; BtnSkip.Enabled = false; PlaceButtons(); Invalidate();
+        Start = DateTime.Now; Running = true; scrollY = 0; AnimUpdate(); BtnCancel.Visible = BtnSkip.Visible = true; BtnSkip.Enabled = false; PlaceButtons(); Invalidate();
     }
 
     public void StepStart(int i, double expectMs = 0)
@@ -198,7 +207,7 @@ class ScanView : Control, Deco.IBackdrop
 
     public void Finish()
     {
-        Running = false; anim.Stop(); BtnCancel.Visible = BtnSkip.Visible = false;
+        Running = false; AnimUpdate(); BtnCancel.Visible = BtnSkip.Visible = false;
         foreach (var s in Steps.Where(s => s.State == 1)) { s.ElapsedMs = s.LiveMs; s.State = 3; if (s.Reason.Length == 0) s.Reason = "Abgebrochen"; }
         try { File.WriteAllText(TimingFile, JsonSerializer.Serialize(T)); } catch { }
         Invalidate();
@@ -230,7 +239,11 @@ class ScanView : Control, Deco.IBackdrop
         return s.State == 1 ? Math.Max(e, s.LiveMs * 1.15 + 2000) : e;
     }
 
-    public double EffMs(ScanStep s) => Eff(s, Factors());
+    // Faktoren nur einmal je Takt rechnen (Zeichnen fragt je laufender Zeile); ohne Takt immer frisch
+    (Dictionary<string, double> ByKey, double All)? factorsCache;
+    (Dictionary<string, double> ByKey, double All) CurrentFactors() => anim.Enabled ? factorsCache ??= Factors() : Factors();
+
+    public double EffMs(ScanStep s) => Eff(s, CurrentFactors());
 
     /// Fortschritt 0–1 gewichtet nach (angepassten) Dauern; Restzeit in Sekunden. 100 % erst am Ende.
     public (double Pct, double RemainSec) Estimate()

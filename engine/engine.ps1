@@ -53,7 +53,10 @@ try {
     $d = [IO.File]::ReadAllText((Join-Path $Dir 'data.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
     foreach ($k in 'Programs', 'Dupes', 'OldInstallers', 'RemoveSuggest') { $Sync.Data[$k] = @($d.$k | Where-Object { $_ } | ForEach-Object { $_ }) }
     foreach ($pr in @($d.PSObject.Properties | Where-Object { $_.Name -like 'old-*' })) { $Sync.Data[$pr.Name] = @{ Old = $pr.Value.Old; New = $pr.Value.New } }
-} catch {}
+} catch {
+    # Ohne data.json tun Duplikate-/Installer-Aktionen nichts: lieber sichtbar melden (nur Fehlerart, kein Pfad)
+    Write-PcLog "Scan-Daten (data.json) nicht lesbar ($($_.Exception.GetType().Name)) – Aktionen zu Duplikaten, Installern und Programmen können nicht ausgeführt werden. Bitte neu scannen."
+}
 # Vom Scan angebotene winget-Updates (Name/Version für Meldungen und Suchlinks; winget-all aktualisiert nur diese)
 $wi = @{}
 foreach ($f in $report.findings) {

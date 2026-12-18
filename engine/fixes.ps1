@@ -279,6 +279,7 @@ function Invoke-Fix([string]$FixId) {
             $list = (powercfg /list) -join "`n"
             # Bisherigen Plan merken (Sprache der Ausgabe egal: nur die GUID zählt), damit »Rückgängig« ihn wieder aktiviert
             $alt = if ((powercfg /getactivescheme) -join ' ' -match '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}') { $matches[0] } else { '' }
+            if ($alt -eq $g) { return "Energieplan »$arg« war schon aktiv – nichts geändert" }
             if ($list -notmatch $g) { powercfg -duplicatescheme $g | Out-Null }
             powercfg /setactive $g
             if ($LASTEXITCODE -ne 0) { throw 'Energieplan konnte nicht gesetzt werden' }
@@ -303,8 +304,10 @@ function Invoke-Fix([string]$FixId) {
         'guest-off' { Get-LocalUser | Where-Object { $_.SID -like '*-501' } | Disable-LocalUser; return (Get-NichtZurueck 'Gastkonto deaktiviert') }
         'wu-on' {
             $alt = (Get-Service wuauserv -ErrorAction Stop).StartType
-            Set-Service wuauserv -StartupType Manual; Start-Service wuauserv
+            Set-Service wuauserv -StartupType Manual -ErrorAction Stop
+            # shortcut: »Automatisch (verzögerter Start)« meldet PowerShell 5.1 als Automatic; Rückgängig stellt dann Automatisch ohne Verzögerung her
             if ("$alt" -ne 'Manual') { Add-Undo @{ kind = 'service'; label = 'Dienst Windows Update auf Manuell'; name = 'wuauserv'; old = "$alt" } }
+            Start-Service wuauserv -ErrorAction Stop
             return 'Windows Update aktiviert'
         }
         'defender-update' { Update-MpSignature -ErrorAction Stop; return 'Virendefinitionen aktualisiert' }
@@ -420,7 +423,7 @@ function Invoke-Fix([string]$FixId) {
             return 'Benutzerkontensteuerung auf Windows-Standard'
         }
         'remove-oldcopy' { return (Get-NichtZurueck (Remove-OldFolderCopy $arg)) }
-        'sfc' { Write-PcLog 'SFC läuft (ca. 10 Min) …'; $null = & sfc.exe /scannow 2>&1; $c = $LASTEXITCODE; return "SFC beendet (Code $c). Details: $env:windir\Logs\CBS\CBS.log" }
+        'sfc' { Write-PcLog 'SFC läuft (ca. 10 Min) …'; $null = & sfc.exe /scannow 2>&1; return Get-SfcText $LASTEXITCODE }   # kein throw: sfc liefert auch nach erfolgreicher Reparatur oft Codes ungleich 0
         'dism-restore' { return Invoke-Native 'dism.exe' @('/Online', '/Cleanup-Image', '/RestoreHealth', '/English') 'DISM-Reparatur' }
         'dism-cleanup' { return Invoke-Native 'dism.exe' @('/Online', '/Cleanup-Image', '/StartComponentCleanup', '/English') 'Komponentenspeicher-Bereinigung' }
         'chkdsk' { return Invoke-Native 'chkdsk.exe' @("$($arg):", '/scan') "Online-Prüfung $($arg):" }
