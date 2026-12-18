@@ -89,6 +89,17 @@ public partial class MainForm : Form
         }
     }
 
+    // Neu starten mit Adminrechten (UAC-Abfrage); abgelehnt = App läuft eingeschränkt weiter
+    void RestartAsAdmin()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--elevated") { UseShellExecute = true, Verb = "runas" });
+            Close();
+        }
+        catch { toast.Show("Neustart abgebrochen – die App läuft ohne Adminrechte weiter", Theme.Amber); }
+    }
+
     // ---------------------------------------------------------------- Aufbau
     void BuildLayout()
     {
@@ -103,6 +114,7 @@ public partial class MainForm : Form
 
         // Übersicht
         overview.BtnScan.Click += (_, _) => StartScan();
+        overview.BtnAdmin.Click += (_, _) => RestartAsAdmin();
         overview.CategoryClicked += cat =>
         {
             ShowPage("results");

@@ -90,6 +90,7 @@ class OverviewView : PaintedControl, Deco.IBackdrop
     public readonly NeonButton BtnScan = new("VOLLSTÄNDIGER SCAN") { Glyph = "\uE721", Height = 44 };
     public readonly NeonButton BtnFix = new("PROBLEME BEHEBEN", true) { Glyph = "\uE90F", Height = 56 };
     public readonly NeonButton BtnTasks = new("AUFGABEN") { Glyph = "\uE762", Height = 44 };
+    public readonly NeonButton BtnAdmin = new("ALS ADMIN NEU STARTEN") { Glyph = "\uE7EF", Height = 40 };
     readonly List<(RectangleF R, string Key)> hits = new();
     int hoverTile = -1;
 
@@ -97,7 +98,9 @@ class OverviewView : PaintedControl, Deco.IBackdrop
     {
         BtnFix.Font = Theme.Ui(11.5f, FontStyle.Bold);
         Controls.Add(BtnFix); Controls.Add(BtnTasks); Controls.Add(BtnScan);
-        Resize += (_, _) => { BtnFix.SetBounds(40, 386, 300, 58); BtnTasks.SetBounds(40, 450, 110, 46); BtnScan.SetBounds(156, 450, 184, 46); };
+        BtnAdmin.Visible = !Program.IsAdmin;
+        Controls.Add(BtnAdmin);
+        Resize += (_, _) => { BtnFix.SetBounds(40, 386, 300, 58); BtnTasks.SetBounds(40, 450, 110, 46); BtnScan.SetBounds(156, 450, 184, 46); BtnAdmin.SetBounds(40, 556, 300, 40); };
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -151,10 +154,15 @@ class OverviewView : PaintedControl, Deco.IBackdrop
         Deco.Sparkle(g, new PointF(rr.Right + 4, rr.Y + 28), 4f, Theme.Magenta, 170);
         Deco.Sparkle(g, new PointF(rr.X - 2, rr.Bottom - 30), 3f, Theme.Silver, 150);
 
+        // Ohne Adminrechte: sagen, was fehlt (Knopf darunter startet neu mit Adminrechten)
+        if (!Program.IsAdmin)
+            using (var af = Theme.Ui(9f))
+                Txt.Draw(g, "Ohne Adminrechte fehlen einige Prüfungen, und vieles lässt sich nicht reparieren.", af, new Rectangle(40, 508, 300, 40), Theme.Amber, TextFormatFlags.WordBreak);
+
         // Verlauf
         if (History.Count > 1)
         {
-            var hr = new RectangleF(40, 540, 300, 70);
+            var hr = new RectangleF(40, Program.IsAdmin ? 540 : 630, 300, 70);
             using var lf = Theme.Ui(8f, FontStyle.Bold);
             Txt.Draw(g, "VERLAUF", lf, new Point((int)hr.X, (int)hr.Y - 4), Theme.Mute);
             var pts = History.Select((v, i) => new PointF(hr.X + i * hr.Width / (History.Count - 1), hr.Bottom - (v - 40) / 60f * (hr.Height - 22))).ToArray();
