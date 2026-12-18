@@ -26,9 +26,13 @@ While it works you get a time estimate that learns from real runs, progress in t
 
 ## Download
 
-Grab [`Youmu-Compactor.exe`](Youmu-Compactor.exe) from this repo and run it as admin. Needs Windows 10/11 and the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
+Download [`Youmu-Compactor.exe`](Youmu-Compactor.exe) and run it. Nothing to install, it works on any 64-bit Windows 10 or 11. It asks for admin rights on start.
+
+Windows may show a SmartScreen warning because the exe isn't signed. Click **More info**, then **Run anyway**.
 
 ## Build
+
+Needs the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 ```
 cd app

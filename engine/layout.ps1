@@ -402,7 +402,7 @@ function Get-WingetUpgrades {
     $raw = & $wg upgrade --include-unknown --accept-source-agreements --disable-interactivity 2>$null
     $lines = @($raw | ForEach-Object { ($_ -split "`r")[-1] } | Where-Object { $_.Trim() })
     $h = -1
-    for ($i = 0; $i -lt $lines.Count - 1; $i++) { if ($lines[$i] -match '(?i)\bID\b' -and $lines[$i] -match '(?i)\bVersion\b' -and $lines[$i + 1] -match '^-{10,}') { $h = $i; break } }
+    for ($i = 0; $i -lt $lines.Count - 1; $i++) { if ($lines[$i + 1] -match '^-{10,}' -and [regex]::Matches($lines[$i], '\S+').Count -ge 4) { $h = $i; break } }
     if ($h -lt 0) { return @() }
     $hdr = $lines[$h]
     $starts = @([regex]::Matches($hdr, '\S+') | ForEach-Object Index)

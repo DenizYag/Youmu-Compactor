@@ -132,7 +132,8 @@ function Test-Memory {
     $ev = Get-RecentEvents -Log System -Days 3650 -Provider 'Microsoft-Windows-MemoryDiagnostics-Results' -Max 1
     if ($ev.Count) {
         $m = $ev[0].Message
-        if ($m -match 'keine Fehler|no errors') {
+        # Ereignis-ID statt Text (sprachunabhängig): 1101/1201 = keine Fehler, 1102/1202 = Fehler gefunden
+        if ($ev[0].Id -in 1101, 1201 -or ($ev[0].Id -notin 1102, 1202 -and $m -match 'keine Fehler|no errors')) {
             Add-Finding hardware ram-test ('Letzter Windows-Speichertest ohne Fehler ({0:dd.MM.yyyy})' -f $ev[0].TimeCreated) 'ok' 'Hinweis: Der Windows-Test findet grobe Defekte, aber kaum XMP-Instabilität unter Last.'
         } else {
             Add-Finding hardware ram-test ('Windows-Speichertest hat FEHLER gefunden ({0:dd.MM.yyyy})' -f $ev[0].TimeCreated) 'critical' $m 'XMP ausschalten, Module einzeln testen (MemTest86), defektes Modul tauschen.'
@@ -681,7 +682,7 @@ function Test-Network {
         Add-Finding network "nic-$($a.ifIndex)" ("{0}: {1}" -f $a.Name, $a.LinkSpeed) $sev "$($a.InterfaceDescription), Treiber $($a.DriverVersion) vom $($a.DriverDate)" $rec
     }
     $wl = (netsh wlan show interfaces 2>$null) -join "`n"
-    $sig = [regex]::Match($wl, 'Signal\s*:\s*(\d+)\s*%').Groups[1].Value
+    $sig = [regex]::Match($wl, '(?m)^\s*[^:\r\n]+:\s*(\d+)\s*%').Groups[1].Value # einzige Prozentzeile = Signal (in jeder Sprache)
     if ($sig) {
         $s = [int]$sig; $sev = 'ok'; if ($s -lt 40) { $sev = 'high' } elseif ($s -lt 60) { $sev = 'medium' }
         Add-Finding network wifi "WLAN-Signal: $s %" $sev '' $(if ($sev -ne 'ok') { 'Für Spiele LAN-Kabel nutzen oder Router näher stellen.' })

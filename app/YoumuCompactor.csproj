@@ -13,7 +13,12 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PublishSingleFile>true</PublishSingleFile>
-    <SelfContained>false</SelfContained>
+    <SelfContained>true</SelfContained>
+    <!-- läuft ohne installiertes .NET; komprimiert, ohne Debug-Info (keine lokalen Pfade in der exe) -->
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
+    <PathMap>$(MSBuildProjectDirectory)=.</PathMap>
     <Version>3.0.0</Version>
     <Product>Youmu Compactor</Product>
     <NoWarn>$(NoWarn);WFO5001;WFO1000</NoWarn>

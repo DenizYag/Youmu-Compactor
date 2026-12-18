@@ -55,8 +55,10 @@ function Test-DeepHardware {
 
     # --- Energieplan drosselt CPU?
     $mx = (powercfg /q scheme_current sub_processor PROCTHROTTLEMAX) -join "`n"
-    if ($mx -match '(?:Wechselstrom|AC Power)[^\n]*:\s*0x([0-9a-f]+)' -and [Convert]::ToInt32($matches[1], 16) -lt 100) {
-        $v = [Convert]::ToInt32($matches[1], 16)
+    # die letzten beiden Hexwerte sind Netzbetrieb (AC) und Akku (DC) – so in jeder Sprache
+    $hx = @([regex]::Matches($mx, ':\s*0x([0-9a-f]+)') | ForEach-Object { $_.Groups[1].Value })
+    if ($hx.Count -ge 2 -and [Convert]::ToInt32($hx[-2], 16) -lt 100) {
+        $v = [Convert]::ToInt32($hx[-2], 16)
         Add-Finding performance cpu-throttle "Energieplan begrenzt die CPU auf $v %" 'high' '' 'Der Prozessor darf nicht voll hochtakten – kostet spürbar Leistung.' @(New-Fix 'cpu-max-100' 'CPU wieder 100 % erlauben')
     }
 
