@@ -52,6 +52,16 @@ public class AbbruchTests
     }
 
     [Fact]
+    public void Wegen_Stopp_nicht_gestartete_Schritte_sind_in_den_Ergebnissen_erkennbar()
+    {
+        var e = Bericht.LiesErgebnisse(@"{""results"":{""a"":{""ok"":false,""skipped"":true,""stopped"":true},""b"":{""ok"":false,""skipped"":true},""c"":{""ok"":true,""note"":""Reste""}}}");
+        Assert.True(e["a"].Gestoppt);
+        Assert.False(e["b"].Gestoppt);
+        Assert.Equal("Reste", e["c"].Hinweis);
+        Assert.Contains("$res.stopped = $true", File.ReadAllText(Repo.Engine("fixes.ps1")));
+    }
+
+    [Fact]
     public void Stopp_Marke_heisst_wie_in_der_Engine() => Assert.Equal("stop.flag", AbbruchRegeln.StoppMarke);
 
     [Fact]
@@ -81,6 +91,14 @@ public class AbbruchTests
     {
         Assert.Null(ReportDialog.PunktZeile(null, Schritte));
         Assert.Null(ReportDialog.PunktZeile(new FixResult(true, "Wiederherstellungspunkt erstellt"), Schritte));
+    }
+
+    [Fact]
+    public void Kein_neuer_Punkt_wegen_24_Stunden_steht_als_Hinweis_im_Bericht()
+    {
+        var z = ReportDialog.PunktZeile(new FixResult(true, "") { Hinweis = "In den letzten 24 Stunden gab es schon einen." }, Schritte);
+        Assert.Equal(("warn", "Kein neuer Wiederherstellungspunkt"), (z.State, z.Title));
+        Assert.Contains("24 Stunden", z.Msg);
     }
 
     [Fact]

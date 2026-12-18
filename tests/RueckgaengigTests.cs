@@ -141,7 +141,7 @@ public class RueckgaengigTests
     public void Undo_GameMove_haengt_erst_um_wenn_die_Kopie_geprueft_ist()
     {
         var u = Funktion(Fixes, "Undo-GameMove");
-        int kopie = u.IndexOf("robocopy $Target $kopie"), pruefung = u.IndexOf("$b.Files -lt $a.Files"), link = u.IndexOf("rmdir"),
+        int kopie = u.IndexOf("robocopy $Target $kopie"), pruefung = u.IndexOf("$b.Files -lt $a.Files"), link = u.IndexOf("[IO.Directory]::Delete($Link)"),
             umbenennen = u.IndexOf("Rename-Item"), loeschen = u.LastIndexOf("Remove-OrdnerBaum $Target");
         Assert.True(kopie > 0 && pruefung > kopie && link > pruefung && umbenennen > link && loeschen > umbenennen,
             $"Reihenfolge falsch (Kopie {kopie}, Prüfung {pruefung}, Verknüpfung {link}, Umbenennen {umbenennen}, Löschen {loeschen})");

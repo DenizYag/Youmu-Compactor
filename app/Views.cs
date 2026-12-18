@@ -389,7 +389,8 @@ class ReportDialog : Form
     /// War »Wiederherstellungspunkt erstellen« selbst ein gewählter Schritt, steht sein Ergebnis schon in der Liste.
     public static FixOutcome PunktZeile(FixResult punkt, IEnumerable<string> schritte)
     {
-        if (punkt == null || punkt.Ok || schritte.Contains(PunktId)) return null;
+        if (punkt == null || schritte.Contains(PunktId)) return null;
+        if (punkt.Ok) return punkt.Hinweis.Length == 0 ? null : new FixOutcome { Id = PunktId, Title = "Kein neuer Wiederherstellungspunkt", State = "warn", Msg = punkt.Hinweis };
         var grund = punkt.Msg.Length > 0 ? punkt.Msg : "Es wurde kein Wiederherstellungspunkt erstellt.";
         return new FixOutcome
         {

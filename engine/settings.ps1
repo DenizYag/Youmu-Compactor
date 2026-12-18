@@ -136,6 +136,7 @@ function Invoke-Undo([string[]]$Uids) {
         # Stopp-Marke wie in Invoke-Fixes: der laufende Eintrag wird nie abgebrochen, die übrigen werden nicht mehr angefasst
         if (-not $stopp -and (Test-StoppMarke)) { $stopp = $true; Write-PcLog 'Stopp angefordert – die übrigen Einträge bleiben unverändert' }
         if ($stopp) { $Sync.FixResults[$e.uid] = @{ ok = $false; msg = 'Abgebrochen – nicht rückgängig gemacht'; skipped = $true }; continue }
+        $Sync.UndoHinweis = ''
         try {
             switch ($e.kind) {
                 'reg' {
@@ -163,10 +164,11 @@ function Invoke-Undo([string[]]$Uids) {
             }
             $e.undone = $true
             Write-PcLog "Rückgängig: $($e.label)"
-            $Sync.FixResults[$e.uid] = @{ ok = $true; msg = 'rückgängig gemacht' }
+            $Sync.FixResults[$e.uid] = @{ ok = $true; msg = 'rückgängig gemacht'; note = "$($Sync.UndoHinweis)" }
+            if ($Sync.UndoHinweis) { Write-PcLog "Hinweis: $($Sync.UndoHinweis)" }
         } catch {
             Write-PcLog "FEHLER beim Rückgängigmachen von $($e.label): $($_.Exception.Message)"
-            $Sync.FixResults[$e.uid] = @{ ok = $false; msg = $_.Exception.Message }
+            $Sync.FixResults[$e.uid] = @{ ok = $false; msg = "$($e.label): $($_.Exception.Message)" }
         }
     }
     Save-UndoList $list

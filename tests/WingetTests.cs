@@ -153,11 +153,49 @@ public class WingetTests
 
     [Theory]
     [InlineData("Nimi    Tunniste  Versio")]                        // zu wenige Spalten
-    [InlineData("Name    Id  Version  Available  Source  Extra")]   // zu viele Spalten
+    [InlineData("a b c d e f g h i")]                               // Satz statt Kopfzeile
     [InlineData("Name    Id  Version  Verfügbar:  5")]             // keine reine Wörter-Kopfzeile
     public void Unklare_Kopfzeile_gibt_keinen_Fund(string kopf)
     {
         Assert.Empty(Lesen(Tabelle(kopf, "-------------------------------------------", "App     Foo.App   1.0     1.1        winget")));
+    }
+
+    [Fact]
+    public void Version_mit_Leerzeichen_verschiebt_die_Id_nicht()
+    {
+        var r = Lesen(Tabelle(
+            "Name             Id             Version        Available     Source",
+            "--------------------------------------------------------------------",
+            "Zoom Workplace   Zoom.Zoom      5.13.3 (11494) 5.13.4.11835  winget",
+            "7-Zip            7zip.7zip      23.01 beta2    24.08         winget",
+            "Store App        9NBLGGH4NNS1   1.0            1.1           msstore"));
+        Assert.Equal(new[] { new Zeile("Zoom Workplace", "Zoom.Zoom", "5.13.3 (11494)", "5.13.4.11835"), new Zeile("7-Zip", "7zip.7zip", "23.01 beta2", "24.08"), new Zeile("Store App", "9NBLGGH4NNS1", "1.0", "1.1") }, r);
+    }
+
+    [Fact]
+    public void Mehrteilige_Spaltenkoepfe_werden_gelesen()
+    {
+        var r = Lesen(Tabelle("이름   장치 ID   버전   사용 가능   원본", "----------------------------------------", "App    Foo.App   1.0    1.1         winget"));
+        Assert.Equal(new[] { new Zeile("App", "Foo.App", "1.0", "1.1") }, r);
+    }
+
+    [Fact]
+    public void Name_mit_Zahl_am_Anfang_beendet_die_Tabelle_nicht_die_Fusszeile_schon()
+    {
+        var r = Lesen(Tabelle(
+            "Name               Id              Version Available Source",
+            "------------------------------------------------------------",
+            "7 Taskbar Tweaker  RaMMicHaeL.7tt  5.1     5.2       winget",
+            "Git                Git.Git         2.40    2.41      winget",
+            "2 upgrades available.",
+            "Fremd              Foo.Fremd       1.0     1.1       winget"));
+        Assert.True(r.Select(x => x.Id).SequenceEqual(new[] { "RaMMicHaeL.7tt", "Git.Git" }), string.Join(",", r.Select(x => x.Id)));
+    }
+
+    [Fact]
+    public void Gekuerzte_Id_wird_nicht_durch_ein_Wort_aus_dem_Namen_ersetzt()
+    {
+        Assert.Empty(Lesen(Tabelle("Name Id Version Available Source", "------------------------------", "Neues Paint.NET dotPDN.Pai… 5.0 5.1 winget")));
     }
 
     [Fact]

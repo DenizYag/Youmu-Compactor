@@ -6,6 +6,23 @@ namespace YoumuCompactor.Tests;
 
 public class BerichtLesenTests
 {
+    [Fact]
+    public void Alte_Rueckgaengig_Liste_zeigt_nur_offene_Eintraege_und_wirft_nie()
+    {
+        var ordner = Repo.NeuerTempOrdner();
+        try
+        {
+            var f = Path.Combine(ordner, "undo.json");
+            Assert.Empty(Bericht.AlteAenderungen(null));
+            Assert.Empty(Bericht.AlteAenderungen(f));
+            File.WriteAllText(f, @"[{""uid"":""1"",""label"":""Offen"",""time"":""2026-12-01T10:00:00"",""undone"":false},{""uid"":""2"",""label"":""Zurück"",""undone"":true}]");
+            Assert.Equal(new[] { ("2026-12-01T10:00:00", "Offen") }, Bericht.AlteAenderungen(f));
+            File.WriteAllText(f, "{ kaputt");
+            Assert.Empty(Bericht.AlteAenderungen(f));
+        }
+        finally { Directory.Delete(ordner, true); }
+    }
+
     static JsonElement Json(string s) { using var d = JsonDocument.Parse(s); return d.RootElement.Clone(); }
 
     // Erfundener Bericht: zwei Kategorien, ein Bündel, ein Plan, ein älterer Fund ohne Klartext-Schicht.

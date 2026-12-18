@@ -73,10 +73,26 @@ static class Bericht
             foreach (var p in res.EnumerateObject())
                 erg[p.Name] = new FixResult(Bool(p.Value, "ok"), Str(p.Value, "msg"))
                 {
-                    Reboot = Bool(p.Value, "reboot"), Skipped = Bool(p.Value, "skipped"),
+                    Reboot = Bool(p.Value, "reboot"), Skipped = Bool(p.Value, "skipped"), Gestoppt = Bool(p.Value, "stopped"), Hinweis = Str(p.Value, "note"),
                     Url = SafeUrl(Str(p.Value, "url")), From = Str(p.Value, "from"), To = Str(p.Value, "to")
                 };
         return erg;
+    }
+
+    /// Noch offene Einträge einer Rückgängig-Liste aus einer älteren Version, nur zum Anzeigen. Der Ordner ist für jedes Programm beschreibbar:
+    /// Verknüpfungen, übergroße und kaputte Dateien ergeben eine leere Liste.
+    public static List<(string Zeit, string Text)> AlteAenderungen(string datei)
+    {
+        var leer = new List<(string, string)>();
+        try
+        {
+            if (datei == null || !File.Exists(datei) || (File.GetAttributes(datei) & FileAttributes.ReparsePoint) != 0 || new FileInfo(datei).Length > 5 << 20) return leer;
+            using var doc = JsonDocument.Parse(File.ReadAllText(datei, System.Text.Encoding.UTF8));
+            var r = doc.RootElement;
+            var alle = r.ValueKind == JsonValueKind.Array ? r.EnumerateArray().ToList() : new List<JsonElement> { r };
+            return alle.Where(e => e.ValueKind == JsonValueKind.Object && !Bool(e, "undone") && Str(e, "label").Length > 0).Select(e => (Str(e, "time"), Str(e, "label"))).ToList();
+        }
+        catch (Exception ex) { Protokoll.Fehler("Alte Rückgängig-Liste lesen", ex); return leer; }
     }
 
     /// Gesamtnote aus einem alten Bericht (scan-*.json); wirft, wenn JSON oder Note fehlen.

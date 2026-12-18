@@ -235,15 +235,20 @@ function Invoke-Native([string]$Exe, [string[]]$ArgList, [string]$What) {
 # Darf dieser Ordner mit »rd /s /q« gelöscht werden? Reine Prüfung, löscht nichts.
 # Nein bei: Laufwerks-/Freigabewurzel, relativen Pfaden, Sonderzeichen wie " < > | * ?, allem in und über Windows sowie
 # Programm- und Benutzerordnern selbst und allem darüber. Unterordner von Programmen/Benutzer (z. B. Steam in »Program Files (x86)«) bleiben erlaubt.
-# shortcut: 8.3-Kurznamen (PROGRA~1) werden nicht aufgelöst, bei Bedarf GetLongPathName ergänzen
+# Ebenfalls nein: Desktop, Dokumente, AppData usw. selbst (auch umgezogene), Boot-/Wiederherstellungsordner, Microsoft-Daten und Netzpfade auf den eigenen PC.
+# 8.3-Kurznamen (PROGRA~1) löst GetFullPath auf, solange der Ordner existiert.
 function Test-LoeschPfadErlaubt([string]$Pfad) {
     if ([string]::IsNullOrWhiteSpace($Pfad) -or $Pfad -match '["<>|*?]' -or $Pfad -notmatch '^([A-Za-z]:\\|\\\\[^\\?.])') { return $false }
     try { $voll = [IO.Path]::GetFullPath($Pfad).TrimEnd('\') } catch { return $false }
     $wurzel = [IO.Path]::GetPathRoot($voll)
     if (-not $voll.Substring($wurzel.Length).Trim('\')) { return $false }   # Wurzel selbst
-    if ($voll -match '(?i)^[A-Z]:\\(Users\\[^\\]+|Users|Windows|Program Files( \(x86\))?|ProgramData|\$Recycle\.Bin|System Volume Information)$') { return $false }
+    if ($voll -match '(?i)^[A-Z]:\\(Users\\[^\\]+|Users|Windows|Program Files( \(x86\))?|ProgramData|\$Recycle\.Bin|System Volume Information|Boot|EFI|Recovery)$') { return $false }
+    if ($voll -match '(?i)^[A-Z]:\\Users\\[^\\]+\\(Desktop|Documents|Downloads|Pictures|Music|Videos|OneDrive[^\\]*|AppData(\\(Local|LocalLow|Roaming))?)$') { return $false }
+    if ($voll -match '(?i)^[A-Z]:\\(ProgramData\\Microsoft|Program Files( \(x86\))?\\(Common Files|WindowsApps))(\\|$)') { return $false }
+    if ($voll -match '^\\\\([^\\]+)\\([^\\]+)' -and ($matches[2].EndsWith('$') -or $matches[1] -in 'localhost', '127.0.0.1', $env:COMPUTERNAME)) { return $false }   # Verwaltungsfreigaben (C$) und der eigene PC über das Netz
     if ($env:windir -and $voll.StartsWith($env:windir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }   # nichts unter Windows
-    $geschuetzt = @($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432, $env:ProgramData, $env:USERPROFILE) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') }
+    $geschuetzt = @($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432, $env:ProgramData, $env:USERPROFILE) +
+        @('Desktop', 'MyDocuments', 'MyPictures', 'MyMusic', 'MyVideos' | ForEach-Object { [Environment]::GetFolderPath($_) }) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') }
     foreach ($g in $geschuetzt) {
         if ($g -ieq $voll -or $g.StartsWith($voll + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }
     }
@@ -485,14 +490,17 @@ function Remove-OldFolderCopy([string]$Name) {
 }
 
 # Wiederherstellungspunkt vor den Änderungen. Fehlschlag steht als Zeile »restore-point« in den Ergebnissen (ok = $false), damit ihn die App zeigt.
-# shortcut: Windows erlaubt nur einen Punkt je 24 h; dann gibt Checkpoint-Computer nur eine Warnung aus – sie kommt ins Protokoll, kein Fehlerergebnis
+# Windows erlaubt nur einen Punkt je 24 h; dann gibt Checkpoint-Computer nur eine Warnung aus. Das ist kein Fehler, steht aber als Hinweis im Bericht.
 function Save-VorherPunkt {
     $grund = $null
     if (-not $script:IsAdmin) { $grund = 'Ohne Administratorrechte lässt sich kein Wiederherstellungspunkt erstellen' }
     else {
         try {
             Checkpoint-Computer -Description 'Youmu Compactor vor Änderungen' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningVariable warnung
-            if ($warnung) { Write-PcLog "Kein neuer Wiederherstellungspunkt: $("$warnung".Trim())" } else { Write-PcLog 'Wiederherstellungspunkt erstellt' }
+            if ($warnung) {
+                Write-PcLog "Kein neuer Wiederherstellungspunkt: $("$warnung".Trim())"
+                $Sync.FixResults['restore-point'] = [ordered]@{ ok = $true; msg = ''; note = 'Windows hat keinen neuen Wiederherstellungspunkt angelegt, meist weil es in den letzten 24 Stunden schon einen gab. Dieser gilt weiter.' }
+            } else { Write-PcLog 'Wiederherstellungspunkt erstellt' }
         } catch { $grund = "Wiederherstellungspunkt nicht erstellt: $(Format-Reason $_.Exception.Message)" }
     }
     if ($grund) { Write-PcLog "Hinweis: $grund"; $Sync.FixResults['restore-point'] = [ordered]@{ ok = $false; msg = "$grund. Änderungen laufen trotzdem weiter." } }
@@ -540,6 +548,7 @@ function Invoke-Fixes([string[]]$Ids) {
         if ($x.to) { $res.to = $x.to }
         if ($x.packages) { $res.packages = @($x.packages) }
         if ($st -eq 'skip') { $res.skipped = $true }
+        if ($stopp) { $res.stopped = $true }   # wegen des Stopps nie gestartet, nicht bloß übersprungen
         $Sync.FixResults[$id] = $res
         if ($st -eq 'reboot') { $pending += $id }
         if ($res.ok) { Write-PcLog "OK  $msg" } elseif ($st -eq 'skip') { Write-PcLog "ÜBERSPRUNGEN  $id – $err" } else { Write-PcLog "FEHLER  $id – $err" }
@@ -677,7 +686,13 @@ function Undo-DataMove([string]$Orig, [string]$Now) {
         try { $t = (New-Object -ComObject WScript.Shell).CreateShortcut($l).TargetPath } catch { $t = $null }
         if (-not $t -or $t -ieq $Now) { Remove-Item -LiteralPath $l -Force -ErrorAction SilentlyContinue }
     }
-    if ($it.PSIsContainer) { Remove-OrdnerBaum $Now } else { Remove-Item -LiteralPath $Now -Force }
+    if ($it.PSIsContainer) { Remove-OrdnerBaum $Now } else { Remove-Item -LiteralPath $Now -Force -ErrorAction SilentlyContinue }
+    Set-UndoRest $Now
+}
+
+# Nach dem Zurückholen: blieb am Zwischenort etwas liegen (Datei gesperrt), bekommt der Nutzer einen Hinweis. Die Daten sind da schon vollständig zurück.
+function Set-UndoRest([string]$Pfad) {
+    if (Test-Path -LiteralPath $Pfad) { $Sync.UndoHinweis = "Zurückgeholt, aber in $Pfad liegen noch gesperrte Reste. Programm schließen und den Ordner von Hand löschen." }
 }
 
 # Spiel ohne Rückfragen deinstallieren (Steam/Epic öffnen bei ihrer eigenen Deinstallation Dialoge).
@@ -737,7 +752,7 @@ function Remove-Game([string]$Arg) {
     Write-PcLog "Lösche $path ($(Format-Bytes $b)) …"
     if ($istLink) {   # Ziel löschen, dann die Verknüpfung
         if ($tgt -and (Test-Path -LiteralPath $tgt)) { Remove-OrdnerBaum $tgt }
-        cmd /c rmdir "`"$path`"" | Out-Null
+        try { [IO.Directory]::Delete($path) } catch { Write-PcLog "Verknüpfung nicht entfernt ($($_.Exception.GetType().Name))" }   # entfernt nur die Verknüpfung
     } else { Remove-OrdnerBaum $path }
     if (Test-Path -LiteralPath $path) {
         $rest = (Get-DirStats $path).Bytes; $Sync.Freed += [math]::Max(0, $b - $rest)
@@ -795,7 +810,8 @@ function Undo-GameMove([string]$Link, [string]$Target) {
         if (Test-Path -LiteralPath $kopie) { Remove-OrdnerBaum $kopie }
         throw "Zurückkopieren fehlgeschlagen (robocopy $rc) – Verknüpfung und Daten in $Target unverändert"
     }
-    cmd /c rmdir "`"$Link`"" | Out-Null   # entfernt nur die Verknüpfung
+    try { [IO.Directory]::Delete($Link) }   # entfernt nur die Verknüpfung
+    catch { Remove-OrdnerBaum $kopie; throw "Verknüpfung ließ sich nicht entfernen – nichts geändert, Daten unverändert in $Target" }
     try { Rename-Item -LiteralPath $kopie -NewName (Split-Path $Link -Leaf) -ErrorAction Stop }
     catch {
         Write-PcLog "Umbenennen der Kopie fehlgeschlagen ($($_.Exception.GetType().Name))"
@@ -805,4 +821,5 @@ function Undo-GameMove([string]$Link, [string]$Target) {
         throw "Ordner ließ sich nicht an den alten Ort setzen – Verknüpfung bleibt, Daten unverändert in $Target"
     }
     Remove-OrdnerBaum $Target
+    Set-UndoRest $Target
 }

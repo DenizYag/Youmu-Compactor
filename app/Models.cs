@@ -30,6 +30,10 @@ record FixResult(bool Ok, string Msg)
 {
     public bool Reboot { get; init; }
     public bool Skipped { get; init; }
+    /// Wegen »Vorgang stoppen« nie gestartet (Skipped ist dann auch gesetzt).
+    public bool Gestoppt { get; init; }
+    /// Hinweis trotz Erfolg, z. B. liegen gebliebene Reste.
+    public string Hinweis { get; init; } = "";
     public string Url { get; init; } = "";
     public string From { get; init; } = "";
     public string To { get; init; } = "";
@@ -61,6 +65,8 @@ static class AppPaths
     static readonly SecurityIdentifier AlleBenutzer = new(WellKnownSidType.BuiltinUsersSid, null);
 
     static string AltOrdner => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Ordnername);
+    /// Rückgängig-Liste einer älteren Version: wird nur angezeigt, nie ausgeführt (siehe Uebernehmen). Null, wenn es keine eigene gibt.
+    public static string AlteUndoDatei => WorkDir == AltOrdner ? null : Path.Combine(AltOrdner, "undo.json");
     static string ProgrammDaten => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), Ordnername);
 
     public static readonly string WorkDir = Waehle(Program.IsAdmin, AltOrdner, ProgrammDaten, WindowsIdentity.GetCurrent().User!.Value);

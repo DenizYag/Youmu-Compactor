@@ -51,6 +51,15 @@ public class LoeschSchutzTests
     [InlineData(@"D:\Program Files (x86)")]
     [InlineData(@"D:\$Recycle.Bin")]
     [InlineData(@"C:\Users\Anderer")]                  // fremdes Benutzerprofil
+    [InlineData(@"\\localhost\C$\Windows")]             // eigener PC über das Netz
+    [InlineData(@"\\127.0.0.1\daten\Ordner")]
+    [InlineData(@"\\server\C$\Users")]                 // Verwaltungsfreigabe
+    [InlineData(@"C:\Users\Name\Documents")]
+    [InlineData(@"C:\Users\Name\AppData\Local")]
+    [InlineData(@"C:\Boot")]
+    [InlineData(@"C:\Recovery")]
+    [InlineData(@"C:\ProgramData\Microsoft\Windows")]
+    [InlineData(@"C:\Program Files\Common Files")]
     [InlineData(@"D:\Spiele\..\..")]                   // läuft nach oben aus
     public void Gefaehrliche_Pfade_sind_verboten(string pfad) => Assert.False(Erlaubt(pfad), pfad);
 
@@ -72,6 +81,14 @@ public class LoeschSchutzTests
         Assert.False(Erlaubt(Windows.ToUpperInvariant()));
         Assert.False(Erlaubt(@"D:\Spiele\..\..\" + Path.GetFileName(Windows)));
         Assert.False(Erlaubt(Programme + @"\Steam\..\.."));
+    }
+
+    [Fact]
+    public void Eigene_Ordner_des_Nutzers_sind_auch_umgezogen_geschuetzt_ihr_Inhalt_nicht()
+    {
+        var dokumente = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        Assert.False(Erlaubt(dokumente));
+        Assert.True(Erlaubt(Path.Combine(dokumente, "Archiv 2019")));
     }
 
     // ---- Spielordner-Prüfung (Remove-Game, auch für das Ziel einer Verknüpfung)

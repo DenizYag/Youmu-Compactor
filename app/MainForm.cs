@@ -406,8 +406,9 @@ public partial class MainForm : Form
             var outs = Outcomes(steps.Select(x => x.Id).ToList());
             int ok = outs.Count(o => o.State is "ok" or "reboot"), bad = outs.Count(o => o.State is "err" or "timeout");
             if (!complete) bad = Math.Max(1, bad);
-            complete &= !gestoppt;
-            youmu.Say(AbbruchRegeln.RestNichtGestartet(gestoppt, outs.Select(o => o.State)) ? $"Gestoppt – {ok} erledigt, der Rest wurde nicht gestartet." : bad == 0 ? $"Fertig – {ok} erledigt!" : $"{ok} erledigt, {bad} mit Fehler (Gründe im Bericht).", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
+            bool restOffen = AbbruchRegeln.RestNichtGestartet(gestoppt, outs.Select(o => o.State));
+            complete &= !restOffen;
+            youmu.Say(restOffen ? $"Gestoppt – {ok} erledigt, der Rest wurde nicht gestartet." : bad == 0 ? $"Fertig – {ok} erledigt!" : $"{ok} erledigt, {bad} mit Fehler (Gründe im Bericht).", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
             RefreshTaskStatus(); BuildTasks();
             var file = WriteFixReport(outs, complete);
             if (ReportDialog.Show(this, outs, complete, file)) StartScan();
@@ -604,6 +605,15 @@ public partial class MainForm : Form
             }
         }
         catch (Exception ex) { txtLog.AppendText("Rückgängig-Liste nicht lesbar: " + ex.Message + "\r\n"); }
+        // Änderungen aus einer älteren Version: sichtbar, aber ohne Kennung und damit nie ausführbar
+        foreach (var (zeit, text) in Bericht.AlteAenderungen(AppPaths.AlteUndoDatei).AsEnumerable().Reverse())
+        {
+            var it = new ListViewItem(DateTime.TryParse(zeit, out var dt) ? dt.ToString("dd.MM.yyyy  HH:mm") : "") { UseItemStyleForSubItems = false, ForeColor = Theme.Dim, Font = lvUndo.Font };
+            it.SubItems.Add(text, Theme.Dim, Theme.Surface, lvUndo.Font);
+            it.SubItems.Add("Mit der älteren Version gemacht, nur dort zurücksetzbar", Theme.Dim, Theme.Surface, lvUndo.Font);
+            it.SubItems.Add("alte Version", Theme.Amber, Theme.Surface, lvUndo.Font);
+            lvUndo.Items.Add(it);
+        }
         lvUndo.EndUpdate();
         undoEmpty.Visible = lvUndo.Items.Count == 0;
         btnUndo.Visible = !undoEmpty.Visible;
@@ -615,7 +625,7 @@ public partial class MainForm : Form
     {
         if (busy) return;
         var ids = lvUndo.CheckedItems.Cast<ListViewItem>().Select(i => i.Tag as string).Where(s => !string.IsNullOrEmpty(s)).ToArray();
-        if (ids.Length == 0) { toast.Show("Erst Änderungen anhaken", Theme.Mute); return; }
+        if (ids.Length == 0) { toast.Show(lvUndo.CheckedItems.Count > 0 ? "Hier nicht (mehr) zurücksetzbar" : "Erst Änderungen anhaken", Theme.Mute); return; }
         if (!NeonDialog.Ask(this, "Rückgängig machen", $"{ids.Length} Änderung(en) auf den vorherigen Stand zurücksetzen?", "Zurücksetzen")) return;
         try
         {
@@ -629,6 +639,9 @@ public partial class MainForm : Form
             int ok = fixResults.Values.Count(r => r.Ok);
             LoadUndo();
             toast.Show($"{ok} von {ids.Length} zurückgesetzt", ok == ids.Length ? Theme.Lime : Theme.Amber);
+            // Gründe und liegen gebliebene Reste zeigen, nicht nur ins Protokoll schreiben
+            var hinweise = fixResults.Values.Where(r => !r.Skipped).Select(r => r.Ok ? r.Hinweis : r.Msg).Where(x => x.Length > 0).ToList();
+            if (hinweise.Count > 0) FehlerZeigen(new FehlerText("Bitte ansehen", string.Join("\n\n", hinweise.Take(4)) + (hinweise.Count > 4 ? $"\n\n… und {hinweise.Count - 4} weitere im Protokoll." : "")));
         });
     }
 
@@ -649,7 +662,8 @@ public partial class MainForm : Form
             string st = s?.State switch { 2 => "ok", 3 => "err", 4 => "timeout", 5 => "skip", 6 => "reboot", _ => "open" } ?? "open";
             if (r != null)
             {
-                if (r.Skipped) st = "skip";
+                if (r.Gestoppt) st = "open";
+                else if (r.Skipped) st = "skip";
                 else if (!r.Ok && st is "ok" or "open" or "reboot") st = "err";
                 else if (r.Ok && st is "ok" or "open") st = r.Reboot ? "reboot" : "ok";
             }

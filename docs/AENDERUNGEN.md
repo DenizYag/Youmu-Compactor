@@ -4,7 +4,7 @@
 
 Sicherheit
 - Der Arbeitsordner liegt mit Administratorrechten unter `%ProgramData%\YoumuCompactor\<Benutzer-Kennung>`, nur Administratoren dürfen dort schreiben. Ohne Administrator bleibt es `%LOCALAPPDATA%\YoumuCompactor`.
-- Beim ersten Start mit Administratorrechten werden Verlauf, Merkliste, Zeiten und Berichte aus dem alten Ordner übernommen. Die Rückgängig-Liste wird bewusst nicht übernommen.
+- Beim ersten Start mit Administratorrechten werden Verlauf, Merkliste, Zeiten und Berichte aus dem alten Ordner übernommen. Die Rückgängig-Liste wird bewusst nicht übernommen; ihre Einträge bleiben sichtbar, zurücksetzen lassen sie sich nur mit der älteren Version.
 - Fix-Kennungen werden nicht mehr als Programmtext eingebaut; Löschaufträge prüfen den Pfad (Löschschutz).
 - Core Temp wird nur noch nach Zustimmung installiert.
 
@@ -18,7 +18,7 @@ Bedienung
 
 Fehler und Anzeige
 - Fehler bleiben stehen, bis sie behoben sind, mit Knopf zum Protokoll. Fehler der Engine und das Ergebnis von sfc werden angezeigt.
-- Die winget-Ausgabe wird robuster gelesen (deutsche Spaltenköpfe, Namen in anderen Schriften).
+- Die winget-Ausgabe wird robuster gelesen (deutsche und mehrteilige Spaltenköpfe, Namen in anderen Schriften, Versionen mit Leerzeichen).
 - Dialoge und Schrift passen sich kleinen Bildschirmen und der Skalierung an, nichts überlappt mehr. Animationen pausieren, solange das Fenster minimiert ist.
 - Startbild ohne Scan: Die Sprechblase mit dem Willkommenstext sitzt jetzt in ihrer Karte statt daneben. Die kleinsten Schriften sind auf 9 pt angehoben.
 - Knopf „Anleitung“ oben rechts und `Version: 3.1.0` unten rechts.

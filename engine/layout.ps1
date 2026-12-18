@@ -397,7 +397,14 @@ function Get-WingetPath {
 }
 
 # Liest die Tabelle von »winget upgrade« (Text -> Zeilen Name/Id/Version/Available). Gelesen wird von rechts nach Wörtern,
-# nicht über Spaltenpositionen: gekürzte Namen (…) und breite Zeichen verschieben die Spalten. Kopfzeile sprachunabhängig: 4–5 Wörter (Name, Id, Version, Verfügbar[, Quelle]) direkt über der Trennlinie; sonst keine Zeilen.
+# nicht über Spaltenpositionen: gekürzte Namen (…) und breite Zeichen verschieben die Spalten. Kopfzeile sprachunabhängig: 4–8 Wörter direkt über
+# der Trennlinie (in manchen Sprachen hat eine Überschrift zwei Wörter); ob eine Zeile gilt, entscheidet ihr Aufbau. Sonst keine Zeilen.
+# Paket-Id: »Hersteller.Paket« oder Store-Kennung (9N…, XP…), aber keine Versionsnummer wie 5.13.3 oder 1.2.3-beta
+function Test-WingetId([string]$Wort) {
+    if ($Wort -notmatch '^[A-Za-z0-9][A-Za-z0-9._+\-\\{}]*$' -or $Wort -notmatch '[A-Za-z]' -or $Wort -match '^v?\d+(\.\d+)+') { return $false }
+    $Wort.Contains('.') -or $Wort -cmatch '^[A-Z0-9]{12,14}$'
+}
+
 function ConvertFrom-WingetTable([string]$Text) {
     $out = New-Object System.Collections.Generic.List[object]
     # winget überschreibt Fortschrittszeilen mit CR: je Zeile zählt der letzte nichtleere Teil
@@ -406,20 +413,22 @@ function ConvertFrom-WingetTable([string]$Text) {
     for ($i = 0; $i -lt $lines.Count - 1; $i++) {
         if ($lines[$i + 1] -notmatch '^\s*-{10,}') { continue }
         $k = @("$($lines[$i])".Trim() -split '\s+')
-        if ($k.Count -in 4, 5 -and -not @($k | Where-Object { $_ -notmatch '^\p{L}+$' }).Count) { $h = $i; $hatQuelle = $k.Count -ge 5; break }
+        if ($k.Count -ge 4 -and $k.Count -le 8 -and -not @($k | Where-Object { $_ -notmatch '^[\p{L}\p{M}]+$' }).Count) { $h = $i; $hatQuelle = $k.Count -ge 5; break }
     }
     if ($h -ge 0) {
         for ($i = $h + 2; $i -lt $lines.Count; $i++) {
             $l = "$($lines[$i])".Trim()
-            if ($l -match '^\d+\s' -or $l -match '^-{5,}') { break }   # Fußzeile »N Updates verfügbar« beendet die Tabelle
+            if ($l -match '^-{5,}') { break }
+            $fuss = $l -match '^\d+\s'   # Fußzeile »N Updates verfügbar« beendet die Tabelle, ein Name wie »7 Taskbar Tweaker« nicht
             $t = @($l -split '\s+')
             if ($hatQuelle -and $t[-1] -notmatch '^v?\d') { $t = @($t | Select-Object -SkipLast 1) }   # Quelle (winget, msstore)
-            if ($t.Count -lt 4 -or $t[-1] -notmatch '^v?\d') { continue }
-            $ver = $t[-2]; $ix = $t.Count - 3
-            if ($ix -ge 1 -and $t[$ix] -match '^[<>~]$') { $ver = "$($t[$ix]) $ver"; $ix-- }   # »< 1.0« hat ein Leerzeichen
+            if ($t.Count -lt 4 -or $t[-1] -notmatch '^v?\d') { if ($fuss) { break }; continue }
+            # Von rechts bis zur Id gehen: die Version kann Leerzeichen haben (»< 1.0«, »5.13.3 (11494)«)
+            $ix = $t.Count - 3
+            while ($ix -ge 1 -and $t.Count - $ix -le 6 -and -not (Test-WingetId $t[$ix]) -and $t[$ix] -match '^[<>~]$|^[\x21-\x7E]*\d[\x21-\x7E]*$') { $ix-- }
             # Gekürzte oder falsch dekodierte Id würde eine nicht ausführbare Aktion ergeben: lieber kein Fund
-            if ($ix -lt 1 -or $t[$ix] -notmatch '^[A-Za-z0-9][A-Za-z0-9._+\-\\{}]*$') { continue }
-            $out.Add([pscustomobject]@{ Name = ($t[0..($ix - 1)] -join ' '); Id = $t[$ix]; Version = $ver; Available = $t[-1] })
+            if ($ix -lt 1 -or -not (Test-WingetId $t[$ix])) { if ($fuss) { break }; continue }
+            $out.Add([pscustomobject]@{ Name = ($t[0..($ix - 1)] -join ' '); Id = $t[$ix]; Version = ($t[($ix + 1)..($t.Count - 2)] -join ' '); Available = $t[-1] })
         }
     }
     , $out.ToArray()
@@ -429,7 +438,9 @@ function Get-WingetUpgrades {
     $wg = Get-WingetPath
     if (-not $wg) { return $null }
     $raw = & $wg upgrade --include-unknown --accept-source-agreements --disable-interactivity 2>$null
-    , (ConvertFrom-WingetTable ($raw -join "`n"))
+    $zeilen = ConvertFrom-WingetTable ($raw -join "`n")
+    if (-not $zeilen.Count -and @($raw | Where-Object { $_ -match '^\s*-{10,}' }).Count) { Write-PcLog 'Die Update-Tabelle von winget ließ sich nicht lesen – Programm-Updates bitte von Hand prüfen (winget upgrade)' }
+    , $zeilen
 }
 
 function Test-ProgramUpdates {
