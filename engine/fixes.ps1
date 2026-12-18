@@ -19,6 +19,21 @@ function Assert-RegValue([string]$Path, [string]$Name, $Expected, [string]$What)
     if (-not $ok) { throw ("{0}: Änderung wurde nicht übernommen ({1} ist {2}) – Windows oder eine Richtlinie blockiert sie" -f $What, $Name, $(if ($null -eq $cur) { 'nicht gesetzt' } else { "$cur" })) }
 }
 
+# Ehrlicher Hinweis am Ergebnistext, wenn die Aktion nicht über »Rückgängig« zurückzuholen ist (mehrfach angewendet bleibt er einmal stehen)
+function Get-NichtZurueck([string]$Text) {
+    $hinweis = 'Nicht über Rückgängig zurückholbar.'
+    if ($Text.EndsWith($hinweis)) { return $Text }
+    '{0}. {1}' -f $Text.TrimEnd('.', ' '), $hinweis
+}
+
+# Stopp-Marke: liegt stop.flag im Arbeitsordner, sollen keine weiteren Schritte mehr starten. Die Marke wird dabei gelöscht.
+function Test-StoppMarke {
+    $f = Join-Path $Sync.Root 'stop.flag'
+    if (-not [IO.File]::Exists($f)) { return $false }
+    try { [IO.File]::Delete($f) } catch { Write-PcLog "stop.flag nicht gelöscht ($($_.Exception.GetType().Name))" }
+    $true
+}
+
 # Erwartete Dauer je Aktion in ms (Startwert für die Zeitschätzung der App; die App passt sie nach echten Dauern an)
 function Get-FixExpectMs([string]$Id) {
     switch -Regex ($Id) {
@@ -205,7 +220,7 @@ function Invoke-Clean([string]$Id) {
     $Sync.Freed += $freed
     $msg = "$($t.label): $(Format-Bytes $freed) freigegeben"
     if ($failed) { $msg += " ($failed Dateien in Benutzung übersprungen)" }
-    $msg
+    Get-NichtZurueck $msg
 }
 
 function Invoke-Native([string]$Exe, [string[]]$ArgList, [string]$What) {
@@ -251,51 +266,58 @@ function Invoke-Fix([string]$FixId) {
     $name, $arg = $FixId -split ':', 2
     switch ($name) {
         'clean' { return Invoke-Clean $arg }
-        'recycle-empty' { Clear-RecycleBin -Force -ErrorAction Stop; return 'Papierkorb geleert' }
+        'recycle-empty' { Clear-RecycleBin -Force -ErrorAction Stop; return (Get-NichtZurueck 'Papierkorb geleert') }
         'startup-off' { return Set-StartupState $arg $false }
         'startup-on' { return Set-StartupState $arg $true }
         'svc-manual' { $s = Get-Service $arg -ErrorAction Stop; $old = $s.StartType; Set-Service $arg -StartupType Manual -ErrorAction Stop; Add-Undo @{ kind = 'service'; label = "Dienst $($s.DisplayName) auf Manuell"; name = $arg; old = "$old" }; return "Dienst $($s.DisplayName): $old → Manuell" }
-        'trim-on' { $o = fsutil behavior set DisableDeleteNotify 0 2>&1 | Out-String; if ($LASTEXITCODE -ne 0) { throw "TRIM ließ sich nicht einschalten: $(Format-Reason $o)" }; return 'TRIM eingeschaltet' }
+        'trim-on' { $o = fsutil behavior set DisableDeleteNotify 0 2>&1 | Out-String; if ($LASTEXITCODE -ne 0) { throw "TRIM ließ sich nicht einschalten: $(Format-Reason $o)" }; return (Get-NichtZurueck 'TRIM eingeschaltet') }
         'defrag-task-on' { Enable-ScheduledTask -TaskPath '\Microsoft\Windows\Defrag\' -TaskName 'ScheduledDefrag' -ErrorAction Stop | Out-Null; return 'Automatische Laufwerksoptimierung eingeschaltet' }
-        'hibernate-off' { $o = powercfg /h off 2>&1 | Out-String; if ($LASTEXITCODE -ne 0) { throw "Ruhezustand ließ sich nicht abschalten: $(Format-Reason $o)" }; return 'Ruhezustand abgeschaltet, hiberfil.sys entfernt' }
-        'faststart-off' { $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'; Set-ItemProperty $k HiberbootEnabled 0 -Type DWord -ErrorAction Stop; Assert-RegValue $k HiberbootEnabled 0 'Schnellstart'; return 'Schnellstart abgeschaltet' }
+        'hibernate-off' { $o = powercfg /h off 2>&1 | Out-String; if ($LASTEXITCODE -ne 0) { throw "Ruhezustand ließ sich nicht abschalten: $(Format-Reason $o)" }; return (Get-NichtZurueck 'Ruhezustand abgeschaltet, hiberfil.sys entfernt') }
+        'faststart-off' { $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'; Set-RegTracked $k 'HiberbootEnabled' 0 'DWord' 'Schnellstart abgeschaltet'; Assert-RegValue $k HiberbootEnabled 0 'Schnellstart'; return 'Schnellstart abgeschaltet' }
         'powerplan' {
             $g = @{ balanced = '381b4222-f694-41f0-9685-ff5bb260df2e'; high = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c' }[$arg]
             $list = (powercfg /list) -join "`n"
+            # Bisherigen Plan merken (Sprache der Ausgabe egal: nur die GUID zählt), damit »Rückgängig« ihn wieder aktiviert
+            $alt = if ((powercfg /getactivescheme) -join ' ' -match '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}') { $matches[0] } else { '' }
             if ($list -notmatch $g) { powercfg -duplicatescheme $g | Out-Null }
             powercfg /setactive $g
             if ($LASTEXITCODE -ne 0) { throw 'Energieplan konnte nicht gesetzt werden' }
-            return "Energieplan »$arg« aktiv"
+            if ($alt -and $alt -ne $g) { Add-Undo @{ kind = 'powerplan'; label = "Energieplan »$arg« aktiviert (vorher $alt)"; name = $alt }; return "Energieplan »$arg« aktiv" }
+            return "Energieplan »$arg« aktiv. Der vorherige Plan ließ sich nicht ermitteln, daher nicht über Rückgängig zurückholbar."
         }
-        'pagefile-auto' { $cs = Get-CimInstance Win32_ComputerSystem; Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $true }; return 'Auslagerungsdatei automatisch – Neustart nötig' }
-        'gamemode-on' { New-Item 'HKCU:\Software\Microsoft\GameBar' -Force -ErrorAction SilentlyContinue | Out-Null; Set-ItemProperty 'HKCU:\Software\Microsoft\GameBar' AutoGameModeEnabled 1 -Type DWord; return 'Spielmodus eingeschaltet' }
+        'pagefile-auto' { $cs = Get-CimInstance Win32_ComputerSystem; Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $true }; return (Get-NichtZurueck 'Auslagerungsdatei automatisch – Neustart nötig') }
+        'gamemode-on' { Set-RegTracked 'HKCU:\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 1 'DWord' 'Spielmodus eingeschaltet'; return 'Spielmodus eingeschaltet' }
         'gamedvr-off' {
-            Set-ItemProperty 'HKCU:\System\GameConfigStore' GameDVR_Enabled 0 -Type DWord
-            New-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' -Force -ErrorAction SilentlyContinue | Out-Null
-            Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' AppCaptureEnabled 0 -Type DWord
+            Set-RegTracked 'HKCU:\System\GameConfigStore' 'GameDVR_Enabled' 0 'DWord' 'Hintergrundaufnahme aus (Spielkonfiguration)'
+            Set-RegTracked 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' 'AppCaptureEnabled' 0 'DWord' 'Hintergrundaufnahme aus (Aufnahme)'
             return 'Hintergrundaufnahme abgeschaltet'
         }
-        'hags-on' { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' HwSchMode 2 -Type DWord; return 'GPU-Planung eingeschaltet – wirkt nach Neustart' }
+        'hags-on' { Set-RegTracked 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode' 2 'DWord' 'GPU-Planung eingeschaltet'; return 'GPU-Planung eingeschaltet – wirkt nach Neustart' }
         'mouseaccel-off' {
-            Set-ItemProperty 'HKCU:\Control Panel\Mouse' MouseSpeed '0'; Set-ItemProperty 'HKCU:\Control Panel\Mouse' MouseThreshold1 '0'; Set-ItemProperty 'HKCU:\Control Panel\Mouse' MouseThreshold2 '0'
+            foreach ($n in 'MouseSpeed', 'MouseThreshold1', 'MouseThreshold2') { Set-RegTracked 'HKCU:\Control Panel\Mouse' $n '0' 'String' "Mausbeschleunigung aus ($n)" }
             return 'Mausbeschleunigung aus – wirkt nach Ab-/Anmelden'
         }
-        'smb1-off' { Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force -Confirm:$false; return 'SMBv1 abgeschaltet' }
-        'firewall-on' { Set-NetFirewallProfile -Name $arg -Enabled True; return "Firewall $arg eingeschaltet" }
-        'uac-on' { Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' EnableLUA 1 -Type DWord; return 'UAC eingeschaltet – Neustart nötig' }
-        'guest-off' { Get-LocalUser | Where-Object { $_.SID -like '*-501' } | Disable-LocalUser; return 'Gastkonto deaktiviert' }
-        'wu-on' { Set-Service wuauserv -StartupType Manual; Start-Service wuauserv; return 'Windows Update aktiviert' }
+        'smb1-off' { Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force -Confirm:$false; return (Get-NichtZurueck 'SMBv1 abgeschaltet') }
+        'firewall-on' { Set-NetFirewallProfile -Name $arg -Enabled True; return (Get-NichtZurueck "Firewall $arg eingeschaltet") }
+        'uac-on' { Set-RegTracked 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'EnableLUA' 1 'DWord' 'UAC eingeschaltet'; return 'UAC eingeschaltet – Neustart nötig' }
+        'guest-off' { Get-LocalUser | Where-Object { $_.SID -like '*-501' } | Disable-LocalUser; return (Get-NichtZurueck 'Gastkonto deaktiviert') }
+        'wu-on' {
+            $alt = (Get-Service wuauserv -ErrorAction Stop).StartType
+            Set-Service wuauserv -StartupType Manual; Start-Service wuauserv
+            if ("$alt" -ne 'Manual') { Add-Undo @{ kind = 'service'; label = 'Dienst Windows Update auf Manuell'; name = 'wuauserv'; old = "$alt" } }
+            return 'Windows Update aktiviert'
+        }
         'defender-update' { Update-MpSignature -ErrorAction Stop; return 'Virendefinitionen aktualisiert' }
         'defender-quickscan' { Write-PcLog 'Defender-Schnellscan läuft …'; Start-MpScan -ScanType QuickScan -ErrorAction Stop; $t = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { $_.InitialDetectionTime -gt (Get-Date).AddMinutes(-60) }).Count; return "Schnellscan fertig, $t Funde" }
         'defender-fullscan' { Start-MpScan -ScanType FullScan -AsJob | Out-Null; return 'Vollständiger Scan läuft im Hintergrund (Fortschritt in Windows-Sicherheit)' }
         'dns-flush' { Clear-DnsClientCache; return 'DNS-Cache geleert' }
-        'net-reset' { $o = netsh winsock reset 2>&1 | Out-String; if ($LASTEXITCODE -ne 0) { throw "Netzwerk-Reset fehlgeschlagen: $(Format-Reason $o)" }; netsh int ip reset | Out-Null; Set-FixInfo -Reboot; return 'Netzwerk zurückgesetzt – wirkt nach Neustart' }
+        'net-reset' { $o = netsh winsock reset 2>&1 | Out-String; if ($LASTEXITCODE -ne 0) { throw "Netzwerk-Reset fehlgeschlagen: $(Format-Reason $o)" }; netsh int ip reset | Out-Null; Set-FixInfo -Reboot; return (Get-NichtZurueck 'Netzwerk zurückgesetzt – wirkt nach Neustart') }
         'appx-remove' {
             Remove-AppxPackage -Package $arg -ErrorAction Stop
             if (Get-AppxPackage | Where-Object { $_.PackageFullName -eq $arg }) { throw "App $(($arg -split '_')[0]) ist noch installiert" }
-            return "App entfernt: $(($arg -split '_')[0])"
+            return (Get-NichtZurueck "App entfernt: $(($arg -split '_')[0])")
         }
-        'uninstall' { return Invoke-Uninstall $arg }
+        'uninstall' { return (Get-NichtZurueck (Invoke-Uninstall $arg)) }
 
         'path-clean-user' {
             $cur = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -368,10 +390,10 @@ function Invoke-Fix([string]$FixId) {
         'pua-on' { Set-MpPreference -PUAProtection Enabled -ErrorAction Stop; if ((Get-MpPreference).PUAProtection -ne 1) { throw 'PUA-Schutz ist weiterhin aus (evtl. durch Richtlinie gesperrt)' }; return 'PUA-Schutz eingeschaltet' }
         'start-app' { if (-not (Test-Path -LiteralPath $arg)) { throw "Nicht gefunden: $arg" }; Start-Process -FilePath $arg; return "Gestartet: $([IO.Path]::GetFileName($arg))" }
         'wu-install' { return Install-WindowsUpdates $arg }
-        'move-folder' { return Move-KnownFolder $arg }
+        'move-folder' { return (Get-NichtZurueck (Move-KnownFolder $arg)) }
         'move-game' { return Move-GameFolder $arg }
         'move-item' { return Move-DataItem $arg }
-        'uninstall-game' { return Remove-Game $arg }   # Name beginnt mit »uninstall«: Zeitlimit 20 Min in Invoke-Fixes
+        'uninstall-game' { return (Get-NichtZurueck (Remove-Game $arg)) }   # Name beginnt mit »uninstall«: Zeitlimit 20 Min in Invoke-Fixes
         'hvci-off' {
             $pol = Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard' 'HypervisorEnforcedCodeIntegrity'
             if ($pol -in 1, 2) { throw 'Speicherintegrität wird per Richtlinie erzwungen (Gruppenrichtlinie/Firma) – hier nicht abschaltbar' }
@@ -381,14 +403,14 @@ function Invoke-Fix([string]$FixId) {
             Set-FixInfo -Reboot
             return 'Speicherintegrität aus – wirkt nach dem Neustart'
         }
-        'cpu-max-100' { powercfg /setacvalueindex scheme_current sub_processor PROCTHROTTLEMAX 100; powercfg /setdcvalueindex scheme_current sub_processor PROCTHROTTLEMAX 100; powercfg /setactive scheme_current; return 'CPU darf wieder voll takten' }
+        'cpu-max-100' { powercfg /setacvalueindex scheme_current sub_processor PROCTHROTTLEMAX 100; powercfg /setdcvalueindex scheme_current sub_processor PROCTHROTTLEMAX 100; powercfg /setactive scheme_current; return (Get-NichtZurueck 'CPU darf wieder voll takten') }
         'svc-disable' { return Disable-BloatService $arg }
         'task-off' { return Disable-BloatTask $arg }
         'feature-off' { return Disable-BloatFeature $arg }
         'steam-dl-clean' {
             if (-not (Test-Path -LiteralPath $arg) -or $arg -notmatch '\\steamapps\\downloading\\\d+$') { throw 'Ordner nicht gefunden' }
             $b = (Get-DirStats $arg).Bytes; Remove-OrdnerBaum $arg; $Sync.Freed += $b
-            return "Download-Reste gelöscht ($(Format-Bytes $b))"
+            return (Get-NichtZurueck "Download-Reste gelöscht ($(Format-Bytes $b))")
         }
         'uac-default' {
             Set-RegTracked 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'ConsentPromptBehaviorAdmin' 5 'DWord' 'UAC: Nachfragen auf Standard'
@@ -397,7 +419,7 @@ function Invoke-Fix([string]$FixId) {
             Assert-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'PromptOnSecureDesktop' 1 'UAC'
             return 'Benutzerkontensteuerung auf Windows-Standard'
         }
-        'remove-oldcopy' { return Remove-OldFolderCopy $arg }
+        'remove-oldcopy' { return (Get-NichtZurueck (Remove-OldFolderCopy $arg)) }
         'sfc' { Write-PcLog 'SFC läuft (ca. 10 Min) …'; $null = & sfc.exe /scannow 2>&1; $c = $LASTEXITCODE; return "SFC beendet (Code $c). Details: $env:windir\Logs\CBS\CBS.log" }
         'dism-restore' { return Invoke-Native 'dism.exe' @('/Online', '/Cleanup-Image', '/RestoreHealth', '/English') 'DISM-Reparatur' }
         'dism-cleanup' { return Invoke-Native 'dism.exe' @('/Online', '/Cleanup-Image', '/StartComponentCleanup', '/English') 'Komponentenspeicher-Bereinigung' }
@@ -457,18 +479,30 @@ function Remove-OldFolderCopy([string]$Name) {
     "Alte Kopie gelöscht: $(Format-Bytes $r.Freed)$(if ($r.Failed) { ", $($r.Failed) Dateien gesperrt" })"
 }
 
+# Wiederherstellungspunkt vor den Änderungen. Fehlschlag steht als Zeile »restore-point« in den Ergebnissen (ok = $false), damit ihn die App zeigt.
+# shortcut: Windows erlaubt nur einen Punkt je 24 h; dann gibt Checkpoint-Computer nur eine Warnung aus – sie kommt ins Protokoll, kein Fehlerergebnis
+function Save-VorherPunkt {
+    $grund = $null
+    if (-not $script:IsAdmin) { $grund = 'Ohne Administratorrechte lässt sich kein Wiederherstellungspunkt erstellen' }
+    else {
+        try {
+            Checkpoint-Computer -Description 'Youmu Compactor vor Änderungen' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningVariable warnung
+            if ($warnung) { Write-PcLog "Kein neuer Wiederherstellungspunkt: $("$warnung".Trim())" } else { Write-PcLog 'Wiederherstellungspunkt erstellt' }
+        } catch { $grund = "Wiederherstellungspunkt nicht erstellt: $(Format-Reason $_.Exception.Message)" }
+    }
+    if ($grund) { Write-PcLog "Hinweis: $grund"; $Sync.FixResults['restore-point'] = [ordered]@{ ok = $false; msg = "$grund. Änderungen laufen trotzdem weiter." } }
+}
+
 function Invoke-Fixes([string[]]$Ids) {
     $Sync.State = 'fixing'; $Sync.Freed = [int64]0
     $sys = Get-SysLetter
     $before = (Get-Volume -DriveLetter $sys).SizeRemaining
-    $sysFix = @($Ids | Where-Object { $_ -match '^(svc-manual|svc-disable|task-off|feature-off|uac-default|hvci-off|hibernate-off|faststart-off|pagefile-auto|hags-on|smb1-off|uac-on|net-reset|appx-remove|dism|chkdsk-fix|trim-on|startup-off|tweak|wu-install|pua-on)' })
-    if ($sysFix.Count -and $script:IsAdmin) {
-        try { Checkpoint-Computer -Description 'Youmu Compactor vor Änderungen' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop; Write-PcLog 'Wiederherstellungspunkt erstellt' }
-        catch { Write-PcLog "Hinweis: kein Wiederherstellungspunkt ($($_.Exception.Message))" }
-    }
+    # Wiederherstellungspunkt vor allem, was etwas am System ändert; nur reine Aufräum-, Öffnen-, Defender- und DNS-Aufträge (und die Punkt-Aufträge selbst) brauchen keinen
+    $sysFix = @($Ids | Where-Object { $_ -notmatch '^(clean:|open:|run:|defender-|dns-flush|restore-)' })
+    if ($sysFix.Count) { Save-VorherPunkt }
     # Jede Aktion im Arbeits-Runspace mit Zeitlimit, Überspringen (skip.flag) und Leerlauf-Erkennung (siehe Invoke-StepWorker).
     # Umzüge laufen ohne Zeitlimit und ohne Leerlauf-Abbruch, weil ein abgebrochener Umzug halb kopierte Ordner hinterlassen würde.
-    $worker = $null; $pending = @()
+    $worker = $null; $pending = @(); $stopp = $false
     $fixBlock = { $Sync.FixMsg = [string](Invoke-Fix $Sync.FixId) }   # Id über $Sync, nie als Text im Programm
     for ($i = 0; $i -lt $Ids.Count; $i++) {
         $id = $Ids[$i]
@@ -477,9 +511,12 @@ function Invoke-Fixes([string[]]$Ids) {
         $idle = switch -Regex ($id) { '^(move-|defender-|restore-)' { 0 } '^(wu-install|sfc|dism-|feature-off)' { 300 } default { 180 } }
         $svc = $id -match '^(wu-install|sfc|dism-|feature-off|winget|uninstall|appx-remove)'
         $Sync.CurStep = $i; $Sync.FixExtra = @{}
+        # Stopp-Marke (stop.flag): zwischen den Schritten prüfen; der laufende Schritt wird nie abgebrochen, die übrigen starten nicht mehr
+        if (-not $stopp -and (Test-StoppMarke)) { $stopp = $true; Write-PcLog 'Stopp angefordert – die übrigen Schritte werden nicht ausgeführt' }
         Send-EngineLine "@S|$i|$limit|$(Get-FixExpectMs $id)"; $sw = [Diagnostics.Stopwatch]::StartNew(); $st = 'ok'; $msg = ''; $err = ''
-        if (-not $worker) { try { $worker = New-StepWorker } catch { Write-PcLog "Arbeits-Runspace: $($_.Exception.Message)" } }
-        if ($worker) {
+        if (-not $worker -and -not $stopp) { try { $worker = New-StepWorker } catch { Write-PcLog "Arbeits-Runspace: $($_.Exception.Message)" } }
+        if ($stopp) { $st = 'skip'; $err = 'Abgebrochen – Schritt nicht gestartet' }
+        elseif ($worker) {
             $Sync.FixMsg = $null; $Sync.FixId = $id
             $r = Invoke-StepWorker $worker $fixBlock $(if ($limit) { $limit } else { 86400 }) -Index $i -IdleSec $idle -Servicing:$svc
             if ($r.Skipped) { $st = 'skip'; $worker = $null; $err = Get-SkipReason $r }
@@ -742,10 +779,25 @@ function Undo-GameMove([string]$Link, [string]$Target) {
     if (-not ($it.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Am alten Ort liegt keine Verknüpfung mehr' }
     $a = Get-DirStats $Target
     if ((Get-Volume -DriveLetter $Link.Substring(0, 1)).SizeRemaining -lt $a.Bytes + 5GB) { throw "Zu wenig Platz auf $($Link.Substring(0, 2))" }
+    # Erst neben die Verknüpfung kopieren und prüfen; bei Fehler bleibt die Verknüpfung und die Teilkopie verschwindet
+    $kopie = "$Link.zurueck"
+    if (-not (Test-LoeschPfadErlaubt $kopie)) { throw "Unsicherer Pfad – nichts geändert: $kopie" }
+    if (Test-Path -LiteralPath $kopie) { throw "Am alten Ort liegt schon »$(Split-Path $kopie -Leaf)« – bitte prüfen und entfernen, nichts geändert" }
+    $null = robocopy $Target $kopie /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /MT:8 /NFL /NDL /NJH /NJS /NP
+    $rc = $LASTEXITCODE
+    $b = if (Test-Path -LiteralPath $kopie) { Get-DirStats $kopie } else { [pscustomobject]@{ Files = 0; Bytes = [int64]0 } }
+    if ($rc -ge 8 -or $b.Files -lt $a.Files -or $b.Bytes -lt $a.Bytes) {
+        if (Test-Path -LiteralPath $kopie) { Remove-OrdnerBaum $kopie }
+        throw "Zurückkopieren fehlgeschlagen (robocopy $rc) – Verknüpfung und Daten in $Target unverändert"
+    }
     cmd /c rmdir "`"$Link`"" | Out-Null   # entfernt nur die Verknüpfung
-    $null = robocopy $Target $Link /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /MT:8 /NFL /NDL /NJH /NJS /NP
-    if ($LASTEXITCODE -ge 8) { throw "Zurückkopieren fehlgeschlagen (robocopy $LASTEXITCODE) – Daten liegen weiter in $Target" }
-    $b = Get-DirStats $Link
-    if ($b.Files -lt $a.Files) { throw "Kopie unvollständig – Daten liegen weiter in $Target" }
+    try { Rename-Item -LiteralPath $kopie -NewName (Split-Path $Link -Leaf) -ErrorAction Stop }
+    catch {
+        Write-PcLog "Umbenennen der Kopie fehlgeschlagen ($($_.Exception.GetType().Name))"
+        try { New-Item -ItemType Junction -Path $Link -Target $Target -ErrorAction Stop | Out-Null }
+        catch { throw "Umbenennen fehlgeschlagen und Verknüpfung nicht wiederhergestellt – Daten liegen in $Target und $kopie" }
+        Remove-OrdnerBaum $kopie
+        throw "Ordner ließ sich nicht an den alten Ort setzen – Verknüpfung bleibt, Daten unverändert in $Target"
+    }
     Remove-OrdnerBaum $Target
 }

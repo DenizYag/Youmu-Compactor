@@ -52,11 +52,18 @@ class TaskList : PaintedControl
     readonly List<(RectangleF R, TaskItem T, string Link)> linkHits = new();
     readonly List<(RectangleF R, Section S)> secHits = new();
     readonly List<(RectangleF R, TaskItem T, string Fix)> chipHits = new();
-    const int RowH = 60, SecH = 46, Gap = 6, MemH = 26, TextW0 = 90, IcoX = 50, IcoS2 = 30;
+    const int RowH = 60, SecH = 46, Gap = 6, MemH = 26, TextW0 = 90, IcoX = 50, IcoS2 = 30, BarW = 14;
     bool iconPending;
+
+    // Tastatur: fokussierbare Zeilen (Aufgaben und Abschnitte mit »alle auswählen«) in Anzeigereihenfolge
+    readonly List<(string Key, object Row, RectangleF R)> nav = new();
+    string focusKey;
+    bool showFocus, dragBar, barHover;
+    int dragOff;
 
     public TaskList()
     {
+        TabStop = true; AccessibleName = "Aufgabenliste"; AccessibleRole = AccessibleRole.List;
         FileIcons.Loaded += OnIconLoaded;
         Disposed += (_, _) => FileIcons.Loaded -= OnIconLoaded;
     }
@@ -64,7 +71,7 @@ class TaskList : PaintedControl
     {
         if (iconPending || IsDisposed || !IsHandleCreated) return;
         iconPending = true;
-        try { BeginInvoke(() => { iconPending = false; Invalidate(); }); } catch { iconPending = false; }
+        try { BeginInvoke(() => { iconPending = false; Invalidate(); }); } catch (Exception ex) { iconPending = false; Protokoll.Fehler("Aufgabenliste: Symbol neu zeichnen", ex); }
     }
 
     // ---- Kategorien: Reihenfolge nach Wichtigkeit, Symbol und Farbe je Bereich (Schlüssel wie engine/common.ps1 $script:Categories)
@@ -173,13 +180,16 @@ class TaskList : PaintedControl
     readonly Dictionary<Section, List<TaskItem>> secItems = new();
     void DoLayout()
     {
-        layout.Clear(); secCount.Clear(); secItems.Clear(); int y = 4;
+        layout.Clear(); nav.Clear(); secCount.Clear(); secItems.Clear(); int y = 4;
         Section cur = null;
         foreach (var r in Rows) { if (r is Section sc) { cur = sc; secCount[sc] = 0; secItems[sc] = new(); } else if (cur != null) { secCount[cur]++; secItems[cur].Add((TaskItem)r); } }
         foreach (var r in Rows)
         {
-            if (r is Section s) { int h = SecH + (string.IsNullOrEmpty(s.Sub) ? 0 : 18); layout.Add((new RectangleF(0, y, Width - 14, h), r)); y += h; }
-            else { var t = (TaskItem)r; int h = RowH + (t.Expanded ? ExpandedHeight(t) : 0); layout.Add((new RectangleF(0, y, Width - 14, h), r)); y += h + Gap; }
+            RectangleF rect;
+            if (r is Section s) { int h = SecH + (string.IsNullOrEmpty(s.Sub) ? 0 : 18); rect = new RectangleF(0, y, Width - BarW, h); y += h; }
+            else { var t = (TaskItem)r; int h = RowH + (t.Expanded ? ExpandedHeight(t) : 0); rect = new RectangleF(0, y, Width - BarW, h); y += h + Gap; }
+            layout.Add((rect, r));
+            if (r is TaskItem || HasSectionCheck((Section)r)) nav.Add((KeyOf(r), r, rect));
         }
         contentH = y + 10;
         scroll = Math.Clamp(scroll, 0, Math.Max(0, contentH - Height));
@@ -190,9 +200,27 @@ class TaskList : PaintedControl
 
     RectangleF Shift(RectangleF r) => new(r.X, r.Y - scroll, r.Width, r.Height);
 
+    // ---- Rollbalken: sichtbare Spur und Griff, ziehbar; Klick in die Spur blättert eine Seite
+    bool BarVisible => contentH > Height;
+    RectangleF Thumb()
+    {
+        float h = Math.Max(30, Height * (float)Height / contentH);
+        return new RectangleF(Width - 10, (Height - h) * scroll / Math.Max(1, contentH - Height), 8, h);
+    }
+    void ScrollToThumb(int mouseY)
+    {
+        float free = Height - Thumb().Height;
+        scroll = Math.Clamp((int)((mouseY - dragOff) / Math.Max(1, free) * (contentH - Height)), 0, Math.Max(0, contentH - Height));
+        Invalidate();
+    }
+    protected override void OnMouseUp(MouseEventArgs e) { dragBar = false; base.OnMouseUp(e); }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         var p = e.Location;
+        if (dragBar) { ScrollToThumb(p.Y); return; }
+        bool onBar = BarVisible && p.X >= Width - BarW;
+        if (onBar != barHover) { barHover = onBar; Invalidate(); }
         var mh = memberHits.FirstOrDefault(x => x.R.Contains(p)); var lh = linkHits.FirstOrDefault(x => x.R.Contains(p));
         var row = layout.FirstOrDefault(x => x.Row is TaskItem && Shift(x.R).Contains(p)).Row;
         var sh = secHits.FirstOrDefault(x => x.R.Contains(p)); var ch = chipHits.FirstOrDefault(x => x.R.Contains(p));
@@ -200,7 +228,7 @@ class TaskList : PaintedControl
         if (row != hoverRow || mh.M != hoverMember || lh.Link != hoverLink || key != hoverKey) { hoverRow = row; hoverMember = mh.M; hoverLink = lh.Link; hoverKey = key; Invalidate(); }
         Cursor = row != null || key != null ? Cursors.Hand : Cursors.Default;
     }
-    protected override void OnMouseLeave(EventArgs e) { hoverRow = null; hoverMember = null; hoverLink = null; hoverKey = null; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { barHover = false; hoverRow = null; hoverMember = null; hoverLink = null; hoverKey = null; Invalidate(); }
 
     /// Zustand des »alle auswählen«-Hakens: -1 = nichts wählbar, 0 = keine, 1 = teilweise, 2 = alle.
     int SecState(Section s)
@@ -216,15 +244,20 @@ class TaskList : PaintedControl
     {
         Focus();
         var p = e.Location;
+        showFocus = false;
+        if (BarVisible && p.X >= Width - BarW)
+        {
+            var th = Thumb();
+            if (th.Contains(p)) { dragBar = true; dragOff = p.Y - (int)th.Y; }
+            else { scroll = Math.Clamp(scroll + (p.Y < th.Y ? -Height : Height), 0, Math.Max(0, contentH - Height)); Invalidate(); }
+            return;
+        }
+        var under = layout.FirstOrDefault(x => Shift(x.R).Contains(p)).Row;
+        if (under != null && nav.FindIndex(x => x.Row == under) is var ni and >= 0) focusKey = nav[ni].Key;   // Tastatur macht dort weiter, wo geklickt wurde
         var sh = secHits.FirstOrDefault(x => x.R.Contains(p));
         if (sh.S != null)
         {
-            if (!Locked && secItems.TryGetValue(sh.S, out var items))
-            {
-                bool all = SecState(sh.S) == 2;
-                foreach (var it in items.Where(x => x.Checkable)) { it.Checked = !all; if (it.Checked && !it.Active.Any()) it.Off.Clear(); }
-                CheckedChanged?.Invoke();
-            }
+            ToggleSection(sh.S);
             Invalidate(); return;
         }
         var ch = chipHits.FirstOrDefault(x => x.R.Contains(p));
@@ -262,10 +295,107 @@ class TaskList : PaintedControl
         var r = Shift(hit.R);
         if (p.X < r.X + IcoX - 2 && p.Y < r.Y + RowH)
         {
-            if (t.Checkable && !Locked) { t.Checked = !t.Checked; if (t.Checked && !t.Active.Any()) t.Off.Clear(); CheckedChanged?.Invoke(); }
+            ToggleChecked(t);
             Invalidate(); return;
         }
-        if (p.Y < r.Y + RowH) { t.Expanded = !t.Expanded; Relayout(); }
+        if (p.Y < r.Y + RowH) ToggleExpanded(t);
+    }
+
+    // ---- Aktionen einer Zeile: Maus und Tastatur rufen dieselben Methoden
+    void ToggleSection(Section s)
+    {
+        if (Locked || !secItems.TryGetValue(s, out var items)) return;
+        bool all = SecState(s) == 2;
+        foreach (var it in items.Where(x => x.Checkable)) { it.Checked = !all; if (it.Checked && !it.Active.Any()) it.Off.Clear(); }
+        CheckedChanged?.Invoke();
+    }
+    void ToggleChecked(TaskItem t)
+    {
+        if (!t.Checkable || Locked) return;
+        t.Checked = !t.Checked; if (t.Checked && !t.Active.Any()) t.Off.Clear();
+        CheckedChanged?.Invoke();
+    }
+    void ToggleExpanded(TaskItem t) { t.Expanded = !t.Expanded; Relayout(); }
+
+    // ---- Tastatur: auf/ab, Bild auf/ab, Pos1/Ende wählen die Zeile; Leertaste hakt an, Enter klappt auf
+    static string KeyOf(object row) => row is Section s ? "s:" + s.Key : "t:" + ((TaskItem)row).Key;
+    bool HasSectionCheck(Section s) => s.Key.StartsWith("cat:") && SecState(s) >= 0;
+
+    /// Index der Zeile, die nach der Taste fokussiert wird (-1 = es gibt keine Zeile). `tops` = Oberkanten der Zeilen von oben nach unten,
+    /// `sicht` = Höhe des sichtbaren Bereichs; Bild auf/ab springt eine Sicht weit, mindestens aber eine Zeile.
+    public static int Ziel(IReadOnlyList<float> tops, int aktuell, Keys taste, float sicht)
+    {
+        int n = tops.Count;
+        if (n == 0) return -1;
+        if (aktuell < 0 || aktuell >= n) return taste == Keys.End ? n - 1 : 0;
+        int z = taste switch
+        {
+            Keys.Down => aktuell + 1,
+            Keys.Up => aktuell - 1,
+            Keys.Home => 0,
+            Keys.End => n - 1,
+            Keys.PageDown => Math.Max(aktuell + 1, Enumerable.Range(0, n).Last(i => tops[i] <= tops[aktuell] + sicht)),
+            Keys.PageUp => Math.Min(aktuell - 1, Enumerable.Range(0, n).First(i => tops[i] >= tops[aktuell] - sicht)),
+            _ => aktuell,
+        };
+        return Math.Clamp(z, 0, n - 1);
+    }
+
+    protected override bool IsInputKey(Keys keyData) =>
+        (keyData & Keys.Modifiers) == 0 && keyData is Keys.Up or Keys.Down or Keys.PageUp or Keys.PageDown or Keys.Home or Keys.End or Keys.Enter || base.IsInputKey(keyData);
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Modifiers != Keys.None) return;
+        int cur = nav.FindIndex(x => x.Key == focusKey);
+        if (e.KeyCode is Keys.Up or Keys.Down or Keys.PageUp or Keys.PageDown or Keys.Home or Keys.End)
+        {
+            int z = Ziel(nav.Select(x => x.R.Y).ToList(), cur, e.KeyCode, Math.Max(1, Height - RowH));
+            if (z >= 0) { focusKey = nav[z].Key; ZeigeFokus(); }
+        }
+        else if (e.KeyCode is Keys.Space or Keys.Enter && cur >= 0)
+        {
+            var row = nav[cur].Row;
+            if (row is Section s) ToggleSection(s);
+            else if (e.KeyCode == Keys.Space) ToggleChecked((TaskItem)row);
+            else ToggleExpanded((TaskItem)row);
+            ZeigeFokus();
+        }
+        else return;
+        e.Handled = e.SuppressKeyPress = true;
+    }
+
+    protected override void OnGotFocus(EventArgs e)
+    {
+        base.OnGotFocus(e);
+        if (nav.Count > 0 && nav.FindIndex(x => x.Key == focusKey) < 0) focusKey = nav[0].Key;
+        showFocus = MouseButtons == MouseButtons.None;
+        ZeigeFokus();
+    }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
+    /// Scrollt die fokussierte Zeile in den Sichtbereich (ist sie höher als der Bereich, bleibt ihr Anfang sichtbar).
+    void ZeigeFokus()
+    {
+        showFocus = true;
+        int i = nav.FindIndex(x => x.Key == focusKey);
+        if (i >= 0)
+        {
+            var r = nav[i].R;
+            if (r.Y - 4 < scroll) scroll = (int)r.Y - 4;
+            else if (r.Bottom + 4 > scroll + Height) scroll = Math.Min((int)r.Y - 4, (int)r.Bottom + 4 - Height);
+            scroll = Math.Clamp(scroll, 0, Math.Max(0, contentH - Height));
+        }
+        Invalidate();
+    }
+
+    /// Fokusrahmen nur, solange die Liste den Fokus hat und zuletzt die Tastatur benutzt wurde.
+    bool HasFocusRing(object row) => Focused && showFocus && KeyOf(row) == focusKey;
+    static void FocusRing(Graphics g, RectangleF r)
+    {
+        using var fp = Theme.Round(RectangleF.Inflate(r, -1, -1), 10);
+        using var pen = new Pen(Theme.Cyan, 2f); g.DrawPath(pen, fp);
     }
 
     void Check(Graphics g, RectangleF cb, bool on, bool hov, float rad = 6, bool partial = false)
@@ -320,6 +450,7 @@ class TaskList : PaintedControl
                     secHits.Add((new RectangleF(scb.X - lw - 10, scb.Y - 4, lw + 34, 26), s));
                 }
                 if (!string.IsNullOrEmpty(s.Sub)) Txt.Draw(g, s.Sub, SubF, new Rectangle((int)r.X + 12, (int)r.Y + 40, (int)r.Width - 20, 18), Theme.Mute, TextFormatFlags.EndEllipsis);
+                if (HasFocusRing(row)) FocusRing(g, r);
                 continue;
             }
             var t = (TaskItem)row;
@@ -329,6 +460,7 @@ class TaskList : PaintedControl
                 using var fb = new SolidBrush(t.Expanded ? Theme.Surface2 : hov ? Theme.Hover : Theme.Surface); g.FillPath(fb, p);
                 if (t.Expanded) { using var bp = new Pen(Theme.A(Theme.Cyan, 140), 1.2f); g.DrawPath(bp, p); }
             }
+            if (HasFocusRing(row)) FocusRing(g, r);
             var cb = new RectangleF(r.X + 16, r.Y + RowH / 2 - 11, 22, 22);
             if (t.Checkable) Check(g, cb, t.Checked && t.Active.Any(), hov);
             else
@@ -472,11 +604,11 @@ class TaskList : PaintedControl
                 if (t.Kind != "report" && t.Tech.Trim().Length > 0) Link("tech", "", t.ShowTech ? "Details ausblenden" : "Technische Details");
             }
         }
-        if (contentH > Height)
+        if (BarVisible)
         {
-            float h = Math.Max(30, Height * (float)Height / contentH), y = (Height - h) * scroll / Math.Max(1, contentH - Height);
-            using var sp = Theme.Round(new RectangleF(Width - 6, y, 4, h), 2);
-            using var sb = new SolidBrush(Theme.A(Theme.Cyan, 90)); g.FillPath(sb, sp);
+            using (var tp = Theme.Round(new RectangleF(Width - 10, 2, 8, Height - 4), 4)) { using var tb = new SolidBrush(Theme.A(Theme.Line, 130)); g.FillPath(tb, tp); }
+            using var sp = Theme.Round(Thumb(), 4);
+            using var sb = new SolidBrush(Theme.A(Theme.Cyan, dragBar || barHover ? 230 : 160)); g.FillPath(sb, sp);
         }
     }
 
@@ -488,6 +620,7 @@ class FixConfirm : Form
 {
     readonly TaskList list = new() { Dock = DockStyle.Fill, Compact = true };
     readonly NeonButton go = new("Los geht's", true) { Width = 200, Glyph = "" };
+    readonly NeonButton no = new("Abbrechen") { Width = 140 };
     readonly List<TaskItem> items;
     readonly string footer;
     readonly Panel head = new() { Dock = DockStyle.Top, Height = 112, BackColor = Theme.Surface };
@@ -538,21 +671,37 @@ class FixConfirm : Form
             var br = new RectangleF(head.Width - 92 - 18 - 330, 10, 330, 70);
             if (br.X > 300) Deco.Bubble(g, br, "Alles vorbereitet. Haken weg = bleibt, wie es ist.", Theme.Cyan, 'R');
             using var sf = Theme.Ui(9.5f);
-            Txt.Draw(g, "Klick auf eine Zeile zeigt die einzelnen Punkte.", sf, new Rectangle(2, 50, (int)Math.Max(200, br.X - 20), 40), Theme.Mute, TextFormatFlags.WordBreak);
+            Txt.Draw(g, "Klick auf eine Zeile zeigt die einzelnen Punkte. Ohne Maus: Pfeiltasten wählen, Leertaste hakt an, Enter klappt auf.", sf, new Rectangle(2, 50, (int)Math.Max(200, br.X - 20), 40), Theme.Mute, TextFormatFlags.WordBreak);
             Deco.Divider(g, 0, head.Width, head.Height - 8, Theme.Cyan);
         };
         var foot = new Panel { Dock = DockStyle.Bottom, Height = 110, BackColor = Theme.Surface };
         var note = new Label { Text = footer, ForeColor = Theme.Mute, Font = Theme.Ui(9f), Dock = DockStyle.Fill, Padding = new Padding(0, 10, 0, 0) };
         var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Surface };
-        var no = new NeonButton("Abbrechen") { Width = 140 };
-        go.Click += (_, _) => { DialogResult = DialogResult.OK; Close(); };
-        no.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
+        no.TabIndex = 0; go.TabIndex = 1; list.TabIndex = 0; foot.TabIndex = 1;   // Reihenfolge wie sichtbar: Liste, Abbrechen, Los geht's
+        go.Click += (_, _) => Zustimmen();
+        no.Click += (_, _) => Abbrechen();
         bar.Controls.Add(go); bar.Controls.Add(no);
         foot.Controls.Add(note); foot.Controls.Add(bar);
         Controls.Add(list); Controls.Add(foot); Controls.Add(head);
-        KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); } };
+        KeyDown += OnTaste;
+        // Beim Öffnen steht der Fokus auf »Abbrechen«: Enter startet nie versehentlich die Änderungen
+        Shown += (_, _) => no.Focus();
         Win.Round(this);
         Refresh2();
+    }
+
+    void Zustimmen() { if (!go.Enabled) return; DialogResult = DialogResult.OK; Close(); }
+    void Abbrechen() { DialogResult = DialogResult.Cancel; Close(); }
+
+    /// Esc bricht ab. Enter/Leertaste lösen nur den Knopf aus, der gerade den Fokus hat; in der Liste gelten sie für die Zeile.
+    void OnTaste(object sender, KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Escape) { Abbrechen(); e.Handled = true; }
+        else if (e.Modifiers == Keys.None && e.KeyCode is Keys.Enter or Keys.Space && ActiveControl is NeonButton b)
+        {
+            if (b == go) Zustimmen(); else Abbrechen();
+            e.Handled = e.SuppressKeyPress = true;
+        }
     }
 
     void Refresh2()

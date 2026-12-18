@@ -1,5 +1,4 @@
-// Bericht nach dem Umsetzen (Klartext der Datei reports\umsetzen-*.txt) und das Lesen von Berichts-JSON (private Hilfen in MainForm).
-using System.Text.Json;
+// Bericht nach dem Umsetzen (Klartext der Datei reports\umsetzen-*.txt). Das Lesen von report.json prüft BerichtLesenTests.cs.
 using Xunit;
 
 namespace YoumuCompactor.Tests;
@@ -76,65 +75,5 @@ public class UmsetzBerichtTests
     {
         Assert.Contains("Hinweis zu Updates: " + TaskList.UpdateNote, Text(true, Aus("ok", id: "winget:Foo.Bar")));
         Assert.DoesNotContain("Hinweis zu Updates", Text(true, Aus("ok", id: "sfc")));
-    }
-}
-
-public class BerichtLesenTests
-{
-    static JsonElement Json(string s) { using var d = JsonDocument.Parse(s); return d.RootElement.Clone(); }
-    static T M<T>(string name, params object[] a) => Reflektion.Statisch<T>(typeof(MainForm), name, a);
-
-    [Theory]
-    [InlineData("https://beispiel.de/a b", "https://beispiel.de/a%20b")]
-    [InlineData(" http://beispiel.de ", "http://beispiel.de/")]
-    [InlineData("javascript:alert(1)", "")]
-    [InlineData("file:///C:/Windows/system32/cmd.exe", "")]
-    [InlineData("ms-settings:", "")]
-    [InlineData("nur text", "")]
-    [InlineData("", "")]
-    [InlineData(null, "")]
-    public void SafeUrl_laesst_nur_http_und_https_durch(string url, string erwartet) => Assert.Equal(erwartet, M<string>("SafeUrl", url));
-
-    [Fact]
-    public void Str_liest_Text_Zahlen_Listen_und_fehlende_Felder()
-    {
-        var o = Json("""{"a":"x","b":null,"c":[1,"z"],"d":5,"e":true}""");
-        Assert.Equal("x", M<string>("Str", o, "a"));
-        Assert.Equal("", M<string>("Str", o, "b"));
-        Assert.Equal("1\nz", M<string>("Str", o, "c"));   // PowerShell macht aus Textlisten Arrays
-        Assert.Equal("5", M<string>("Str", o, "d"));
-        Assert.Equal("True", M<string>("Str", o, "e"));
-        Assert.Equal("", M<string>("Str", o, "fehlt"));
-        Assert.Equal("", M<string>("Str", Json("[1]"), "a"));   // kein Objekt
-    }
-
-    [Fact]
-    public void Int_liest_nur_echte_ganze_Zahlen()
-    {
-        var o = Json("""{"n":5,"s":"5","f":1.5,"neg":-3}""");
-        Assert.Equal(5, M<int>("Int", o, "n"));
-        Assert.Equal(-3, M<int>("Int", o, "neg"));
-        Assert.Equal(0, M<int>("Int", o, "s"));
-        Assert.Equal(0, M<int>("Int", o, "f"));
-        Assert.Equal(0, M<int>("Int", o, "fehlt"));
-    }
-
-    [Fact]
-    public void Bool_kennt_true_und_die_Textformen_von_PowerShell()
-    {
-        var o = Json("""{"a":true,"b":"true","c":"True","d":"1","e":false,"f":"nein","g":1}""");
-        foreach (var k in new[] { "a", "b", "c", "d" }) Assert.True(M<bool>("Bool", o, k), k);
-        foreach (var k in new[] { "e", "f", "g", "fehlt" }) Assert.False(M<bool>("Bool", o, k), k);
-    }
-
-    [Fact]
-    public void Arr_macht_aus_Einzelobjekt_der_PowerShell_eine_Liste()
-    {
-        var o = Json("""{"liste":[{"id":1},{"id":2}],"einzeln":{"id":3},"text":"x","leer":[]}""");
-        Assert.Equal(2, M<IEnumerable<JsonElement>>("Arr", o, "liste").Count());
-        Assert.Equal(3, M<IEnumerable<JsonElement>>("Arr", o, "einzeln").Single().GetProperty("id").GetInt32());
-        Assert.Empty(M<IEnumerable<JsonElement>>("Arr", o, "text"));
-        Assert.Empty(M<IEnumerable<JsonElement>>("Arr", o, "leer"));
-        Assert.Empty(M<IEnumerable<JsonElement>>("Arr", o, "fehlt"));
     }
 }

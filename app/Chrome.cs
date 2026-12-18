@@ -20,9 +20,12 @@ static class Win
                 DwmSetWindowAttribute(f.Handle, 34, ref border, 4);
                 int dark = 1; DwmSetWindowAttribute(f.Handle, 20, ref dark, 4);
             }
-            catch { }
+            catch (Exception ex) { Protokoll.Fehler("Fensterrand setzen", ex); }
         };
     }
+
+    /// Zeigt den Fokusrahmen sofort (sonst erst nach der ersten Tastenbewegung): für Dialoge, deren Standardknopf Enter auslöst.
+    public static void FokusZeigen(Form f) => SendMessage(f.Handle, 0x128, (IntPtr)((1 << 16) | 2), IntPtr.Zero); // WM_UPDATEUISTATE: UIS_CLEAR, UISF_HIDEFOCUS
 
     public static void DragWindow(Form f)
     {
@@ -44,19 +47,51 @@ class TitleBar : Control
     public Action LeafToggle;
     public bool LeafOn = true;
 
+    readonly ToolTip tip = new();
+    int fokusBtn;              // Knopf, den die Tastatur gerade ansteuert (Pfeiltasten links/rechts)
+    Keys tasteGedrueckt;
+
     public TitleBar(Form f)
     {
         form = f; Dock = DockStyle.Top; Height = 48;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         f.Resize += (_, _) => Invalidate();
+        TabStop = true; AccessibleName = "Fensterleiste"; AccessibleRole = AccessibleRole.TitleBar;
+        f.Load += (_, _) => TabReihenfolge(f);
+    }
+
+    /// Tab-Reihenfolge = sichtbare Reihenfolge: Titelleiste, Navigation, dann der übrige Fensterinhalt.
+    static void TabReihenfolge(Form f)
+    {
+        int n = 2;
+        foreach (Control c in f.Controls) c.TabIndex = c is TitleBar ? 0 : c is NavBar ? 1 : n++;
     }
 
     Rectangle Btn(int i) => new(Width - BtnW * (4 - i), 0, BtnW, Height - 2);
 
+    string BtnName(int i) => i switch
+    {
+        0 => LeafOn ? "Fliegende Blätter ausschalten" : "Fliegende Blätter einschalten",
+        1 => "Minimieren",
+        2 => form.WindowState == FormWindowState.Maximized ? "Wiederherstellen" : "Maximieren",
+        _ => "Schließen",
+    };
+
+    void Aktion(int i)
+    {
+        switch (i)
+        {
+            case 0: LeafOn = !LeafOn; LeafToggle?.Invoke(); Invalidate(); break;
+            case 1: form.WindowState = FormWindowState.Minimized; break;
+            case 2: ToggleMax(); break;
+            case 3: form.Close(); break;
+        }
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         int h = -1; for (int i = 0; i < 4; i++) if (Btn(i).Contains(e.Location)) h = i;
-        if (h != hoverBtn) { hoverBtn = h; Invalidate(); }
+        if (h != hoverBtn) { hoverBtn = h; tip.SetToolTip(this, h >= 0 ? BtnName(h) : ""); Invalidate(); }
         base.OnMouseMove(e);
     }
     protected override void OnMouseLeave(EventArgs e) { hoverBtn = -1; Invalidate(); base.OnMouseLeave(e); }
@@ -71,16 +106,34 @@ class TitleBar : Control
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
-        if (e.Button == MouseButtons.Left)
-            switch (hoverBtn)
-            {
-                case 0: LeafOn = !LeafOn; LeafToggle?.Invoke(); Invalidate(); break;
-                case 1: form.WindowState = FormWindowState.Minimized; break;
-                case 2: ToggleMax(); break;
-                case 3: form.Close(); break;
-            }
+        if (e.Button == MouseButtons.Left && hoverBtn >= 0) Aktion(hoverBtn);
         base.OnMouseUp(e);
     }
+
+    // ---- Tastatur: Tab erreicht die Leiste, Pfeiltasten wählen den Knopf, Enter/Leertaste lösen aus
+    protected override bool IsInputKey(Keys k) => k is Keys.Left or Keys.Right || base.IsInputKey(k);
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { tasteGedrueckt = Keys.None; Invalidate(); base.OnLostFocus(e); }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Left && fokusBtn > 0) { fokusBtn--; Invalidate(); e.Handled = true; }
+        else if (e.KeyCode == Keys.Right && fokusBtn < 3) { fokusBtn++; Invalidate(); e.Handled = true; }
+        else if (e.KeyCode is Keys.Enter or Keys.Space) { tasteGedrueckt = e.KeyCode; e.Handled = e.SuppressKeyPress = true; }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        if (e.KeyCode == tasteGedrueckt && tasteGedrueckt != Keys.None) { tasteGedrueckt = Keys.None; e.Handled = true; Aktion(fokusBtn); }
+        base.OnKeyUp(e);
+    }
+
+    // ---- Vorlesen: die vier gezeichneten Knöpfe als Kinder der Leiste
+    protected override AccessibleObject CreateAccessibilityInstance() => new ZeichenTeile(this, () =>
+        Enumerable.Range(0, 4).Select(i => new ZeichenTeile.Teil(BtnName(i), AccessibleRole.PushButton, Btn(i), AccessibleStates.Focusable, () => Aktion(i))).ToList());
+
+    protected override void Dispose(bool disposing) { if (disposing) tip.Dispose(); base.Dispose(disposing); }
     void ToggleMax()
     {
         form.WindowState = form.WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
@@ -134,8 +187,37 @@ class TitleBar : Control
             }
             Txt.Draw(g, glyph[i], gf, r, i == hoverBtn ? Color.White : Theme.Mute, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
+        if (Focused && ShowFocusCues) Theme.FocusRing(g, RectangleF.Inflate(Btn(fokusBtn), -5, -7), 6);
         // Neon-Trennlinie
         using var lg = new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(0, Height - 2, Math.Max(1, Width), 2), Theme.A(Theme.Cyan, 140), Theme.A(Theme.Magenta, 140), 0f);
         g.FillRectangle(lg, 0, Height - 1, Width, 1);
+    }
+}
+
+/// Vorlesen für gezeichnete Bedienelemente, die aus mehreren Rechtecken bestehen (Titelleistenknöpfe, Navigation, Kacheln):
+/// jedes Rechteck wird ein Kind des Steuerelements mit Namen, Rolle und Standardaktion.
+class ZeichenTeile : Control.ControlAccessibleObject
+{
+    public record Teil(string Name, AccessibleRole Rolle, Rectangle Rect, AccessibleStates Zustand, Action Aktion);
+
+    readonly Func<List<Teil>> teile;
+    public ZeichenTeile(Control besitzer, Func<List<Teil>> teile) : base(besitzer) { this.teile = teile; }
+
+    public override int GetChildCount() => teile().Count;
+    public override AccessibleObject GetChild(int index) => index >= 0 && index < teile().Count ? new Kind(this, Owner, teile, index) : null;
+
+    class Kind : AccessibleObject
+    {
+        readonly AccessibleObject eltern; readonly Control besitzer; readonly Func<List<Teil>> teile; readonly int index;
+        public Kind(AccessibleObject eltern, Control besitzer, Func<List<Teil>> teile, int index) { this.eltern = eltern; this.besitzer = besitzer; this.teile = teile; this.index = index; }
+
+        Teil T => teile()[index];
+        public override string Name { get => T.Name; set { } }
+        public override AccessibleRole Role => T.Rolle;
+        public override AccessibleStates State => T.Zustand;
+        public override Rectangle Bounds => besitzer.RectangleToScreen(T.Rect);
+        public override AccessibleObject Parent => eltern;
+        public override string DefaultAction => "Drücken";
+        public override void DoDefaultAction() => T.Aktion?.Invoke();
     }
 }

@@ -45,15 +45,17 @@ public partial class MainForm
 
     // ---------------------------------------------------------------- Watchdog
     // Die Engine bricht hängende Schritte selbst ab (Zeitlimit je Schritt, Leerlauf-Erkennung 3–5 min) und
-    // meldet Zwischenstände (@P). Die App greift nur ein, wenn die Engine selbst ausgefallen ist: Schritt deutlich
-    // über seinem Limit UND seit Minuten keine Zeile (auch kein @P), oder sehr lange völlig still.
+    // meldet Zwischenstände (@P). Die App greift nur ein, wenn die Engine selbst ausgefallen ist:
+    //  - der Schritt läuft länger als sein Limit + 300 s UND es kam seit über 5 min keine Zeile (auch kein @P), oder
+    //  - es kam seit über 20 min gar keine Zeile.
+    // Schritte ohne Limit (stepLimit = 0, z. B. Umzüge) überwacht der Wächter nicht.
     System.Windows.Forms.Timer? watchdog;
     DateTime stepSince = DateTime.Now, lastLine = DateTime.Now;
-    int stepLimit = 600;
+    int stepLimit = EngineZeile.StandardLimit;
 
     void StartWatchdog(Process proc)
     {
-        stepSince = lastLine = DateTime.Now; stepLimit = 600;
+        stepSince = lastLine = DateTime.Now; stepLimit = EngineZeile.StandardLimit;
         watchdog ??= new System.Windows.Forms.Timer { Interval = 5000 };
         watchdog.Tick -= WatchdogTick; watchdog.Tick += WatchdogTick;
         watchdog.Start();
@@ -137,30 +139,23 @@ public partial class MainForm
 
     void HandleLine(string line)
     {
-        var p = line.Split('|');
+        var z = EngineZeile.Lesen(line);
         lastLine = DateTime.Now;
-        static double Num(string[] a, int k) => a.Length > k && double.TryParse(a[k], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : 0;
-        switch (p[0])
+        switch (z.Art)
         {
-            case "@T": if (engineMode == "scan" && p.Length > 1) scanView.Begin(p[1].Split(';')); break;
-            case "@S":
-                stepSince = DateTime.Now; stepLimit = p.Length > 2 && int.TryParse(p[2], out var lim) ? lim : 600;
-                if (p.Length > 1 && int.TryParse(p[1], out var s) && s >= 0) scanView.StepStart(s, Num(p, 3));
+            case ZeilenArt.Schritte: if (engineMode == "scan") scanView.Begin(z.Schritte); break;
+            case ZeilenArt.SchrittStart:
+                stepSince = DateTime.Now; stepLimit = z.Limit;
+                if (z.Index >= 0) scanView.StepStart(z.Index, z.Sekunden);
                 break;
-            case "@E":
-                if (p.Length >= 4 && int.TryParse(p[1], out var i))
-                {
-                    scanView.StepEnd(i, Num(p, 2), p[3].Trim().ToLowerInvariant(), p.Length > 4 ? string.Join(" ", p.Skip(4)) : "");
-                    stepSince = DateTime.Now;
-                }
+            case ZeilenArt.SchrittEnde:
+                scanView.StepEnd(z.Index, z.Sekunden, z.Zustand, z.Text);
+                stepSince = DateTime.Now;
                 break;
-            case "@P":
-                // neu: @P|i|text; ältere Engine: @P|pct|text – beides landet als Zwischenstand beim laufenden Schritt
-                if (p.Length > 2) scanView.StepNote(int.TryParse(p[1], out var pi) ? pi : -1, string.Join("|", p.Skip(2)));
-                break;
-            case "@D": engineDone?.Invoke(); break;
-            case "@L": txtLog.AppendText((line.Length > 3 ? line[3..] : "") + "\r\n"); break;
-            default: if (line.Trim().Length > 0) txtLog.AppendText("  " + line + "\r\n"); break;
+            case ZeilenArt.Zwischenstand: scanView.StepNote(z.Index, z.Text); break;
+            case ZeilenArt.Fertig: engineDone?.Invoke(); break;
+            case ZeilenArt.Meldung: txtLog.AppendText(z.Text + "\r\n"); break;
+            case ZeilenArt.Text: txtLog.AppendText("  " + z.Text + "\r\n"); break;
         }
     }
 }

@@ -141,7 +141,7 @@ function Get-Games {
                     $id = $mm.Groups[1].Value; $t = [int64]$mm.Groups[2].Value
                     if (-not $lcMax.ContainsKey($id) -or $lcMax[$id] -lt $t) { $lcMax[$id] = $t }
                 }
-            } catch {}
+            } catch { Write-PcLog 'Steam: Bibliotheksdatei nicht lesbar' }
         }
         $libs = @($steam)
         $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
@@ -163,7 +163,7 @@ function Get-Games {
     }
     # Epic
     foreach ($it in @(Get-ChildItem "$env:ProgramData\Epic\EpicGamesLauncher\Data\Manifests" -Filter *.item -ErrorAction SilentlyContinue)) {
-        try { $j = Get-Content $it.FullName -Raw -Encoding UTF8 | ConvertFrom-Json; & $add $j.DisplayName 'Epic' $j.InstallLocation ([int64]$j.InstallSize) $null } catch {}
+        try { $j = Get-Content $it.FullName -Raw -Encoding UTF8 | ConvertFrom-Json; & $add $j.DisplayName 'Epic' $j.InstallLocation ([int64]$j.InstallSize) $null } catch { Write-PcLog 'Epic: Manifest nicht lesbar' }
     }
     # Weitere Spiele über die Installationsliste
     $pub = 'Riot Games|Pearl Abyss|Blizzard|Ubisoft|Electronic Arts|Rockstar|CD PROJEKT|GOG|Bethesda|Square Enix|BANDAI|Kakao|Smilegate|Grinding Gear|Wargaming|HoYoverse|miHoYo|KRAFTON|Gaijin|Mojang|Activision|NCSOFT|Nexon|Gameforge|Valve|Digital Extremes|Amazon Games|Gearbox|2K|SEGA|Capcom|KONAMI|Paradox'
@@ -347,7 +347,7 @@ function Test-ProgramUsage {
         if ($gamePaths -contains $loc.ToLower()) { continue }
         if ($loc -match '(?i)^[A-Z]:\\(Windows|Program Files( \(x86\))?|ProgramData)$') { continue }
         $inst = $null
-        if ($p.InstallDate -match '^(\d{4})(\d{2})(\d{2})$') { try { $inst = Get-Date -Year $matches[1] -Month $matches[2] -Day $matches[3] } catch {} }
+        if ($p.InstallDate -match '^(\d{4})(\d{2})(\d{2})$') { try { $inst = Get-Date -Year $matches[1] -Month $matches[2] -Day $matches[3] } catch { Write-PcLog 'Installationsdatum nicht lesbar' } }
         if (-not $inst) { $inst = (Get-Item -LiteralPath $loc).CreationTime }
         if ($inst -gt (Get-Date).AddDays(-90)) { continue }
         $r = Get-FolderLastRun $loc
@@ -396,24 +396,40 @@ function Get-WingetPath {
     $null
 }
 
+# Liest die Tabelle von »winget upgrade« (Text -> Zeilen Name/Id/Version/Available). Gelesen wird von rechts nach Wörtern,
+# nicht über Spaltenpositionen: gekürzte Namen (…) und breite Zeichen verschieben die Spalten. Unbekannte Kopfzeile = keine Zeilen.
+function ConvertFrom-WingetTable([string]$Text) {
+    $out = New-Object System.Collections.Generic.List[object]
+    # winget überschreibt Fortschrittszeilen mit CR: je Zeile zählt der letzte nichtleere Teil
+    $lines = @("$Text" -split "`n" | ForEach-Object { @($_ -split "`r" | Where-Object { $_.Trim() }) | Select-Object -Last 1 })
+    $h = -1; $hatQuelle = $false
+    for ($i = 0; $i -lt $lines.Count - 1; $i++) {
+        if ($lines[$i + 1] -notmatch '^\s*-{10,}') { continue }
+        $k = @("$($lines[$i])".Trim() -split '\s+')
+        if ($k.Count -ge 4 -and $k[1] -match '^id$' -and $k[2] -match '^version$') { $h = $i; $hatQuelle = $k.Count -ge 5; break }
+    }
+    if ($h -ge 0) {
+        for ($i = $h + 2; $i -lt $lines.Count; $i++) {
+            $l = "$($lines[$i])".Trim()
+            if ($l -match '^\d+\s' -or $l -match '^-{5,}') { break }   # Fußzeile »N Updates verfügbar« beendet die Tabelle
+            $t = @($l -split '\s+')
+            if ($hatQuelle -and $t[-1] -notmatch '^v?\d') { $t = @($t | Select-Object -SkipLast 1) }   # Quelle (winget, msstore)
+            if ($t.Count -lt 4 -or $t[-1] -notmatch '^v?\d') { continue }
+            $ver = $t[-2]; $ix = $t.Count - 3
+            if ($ix -ge 1 -and $t[$ix] -match '^[<>~]$') { $ver = "$($t[$ix]) $ver"; $ix-- }   # »< 1.0« hat ein Leerzeichen
+            # Gekürzte oder falsch dekodierte Id würde eine nicht ausführbare Aktion ergeben: lieber kein Fund
+            if ($ix -lt 1 -or $t[$ix] -notmatch '^[A-Za-z0-9][A-Za-z0-9._+\-\\{}]*$') { continue }
+            $out.Add([pscustomobject]@{ Name = ($t[0..($ix - 1)] -join ' '); Id = $t[$ix]; Version = $ver; Available = $t[-1] })
+        }
+    }
+    , $out.ToArray()
+}
+
 function Get-WingetUpgrades {
     $wg = Get-WingetPath
     if (-not $wg) { return $null }
     $raw = & $wg upgrade --include-unknown --accept-source-agreements --disable-interactivity 2>$null
-    $lines = @($raw | ForEach-Object { ($_ -split "`r")[-1] } | Where-Object { $_.Trim() })
-    $h = -1
-    for ($i = 0; $i -lt $lines.Count - 1; $i++) { if ($lines[$i + 1] -match '^-{10,}' -and [regex]::Matches($lines[$i], '\S+').Count -ge 4) { $h = $i; break } }
-    if ($h -lt 0) { return @() }
-    $hdr = $lines[$h]
-    $starts = @([regex]::Matches($hdr, '\S+') | ForEach-Object Index)
-    $out = New-Object System.Collections.Generic.List[object]
-    for ($i = $h + 2; $i -lt $lines.Count; $i++) {
-        $l = $lines[$i]
-        if ($l.Length -lt $starts[3] -or $l -match '^\d+\s' -or $l -match '^-{5,}') { break }
-        $col = { param($n) $s = $starts[$n]; $e = if ($n + 1 -lt $starts.Count) { $starts[$n + 1] } else { $l.Length }; if ($s -ge $l.Length) { '' } else { $l.Substring($s, [math]::Min($e, $l.Length) - $s).Trim() } }
-        $out.Add([pscustomobject]@{ Name = (& $col 0); Id = (& $col 1); Version = (& $col 2); Available = (& $col 3) })
-    }
-    $out
+    , (ConvertFrom-WingetTable ($raw -join "`n"))
 }
 
 function Test-ProgramUpdates {

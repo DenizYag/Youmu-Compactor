@@ -96,7 +96,7 @@ static class PsFunktion
     {
         "Get-WingetReason", "Get-InstallerCodeText", "Get-UninstallCodeText", "Split-CommandLine", "Get-ExeFromCmd",
         "ConvertFrom-Rot13", "Format-Bytes", "Format-Reason", "Test-SameText", "Get-FirstLine", "Format-Months",
-        "Test-LoeschPfadErlaubt", "Test-SpielPfadUnsicher",
+        "Test-LoeschPfadErlaubt", "Test-SpielPfadUnsicher", "ConvertFrom-WingetTable",
     };
 
     /// datei = Dateiname in engine\ (z. B. "common.ps1"); Argumente werden der Reihe nach übergeben (Zahl, Text, Wahrheitswert).

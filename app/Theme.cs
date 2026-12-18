@@ -119,6 +119,14 @@ static class Theme
         p.CloseFigure(); return p;
     }
 
+    /// Fokusrahmen für alle gezeichneten Bedienelemente (nur bei Tastaturbedienung): Silber, 2 px, knapp außerhalb der Fläche.
+    public static void FocusRing(Graphics g, RectangleF r, float radius)
+    {
+        using var p = Round(RectangleF.Inflate(r, 2.5f, 2.5f), radius + 2.5f);
+        using var pen = new Pen(Silver, 2f);
+        g.DrawPath(pen, p);
+    }
+
     public static void Hq(Graphics g)
     {
         g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -249,6 +257,7 @@ class NeonButton : Control
     public Color Accent { get; set; } = Theme.Cyan;
     public string Glyph { get; set; }
     bool hover, down;
+    Keys tasteGedrueckt;   // Taste, die auf diesem Knopf gedrückt wurde (Enter/Leertaste lösen erst beim Loslassen aus)
 
     public NeonButton(string text, bool primary = false)
     {
@@ -256,6 +265,7 @@ class NeonButton : Control
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
         Cursor = Cursors.Hand; Height = 38; Font = Theme.Ui(9.5f, FontStyle.Bold); BackColor = Color.Transparent;
         Margin = new Padding(0, 0, 10, 0);
+        TabStop = true; AccessibleRole = AccessibleRole.PushButton; AccessibleName = text;
     }
 
     protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -263,7 +273,31 @@ class NeonButton : Control
     protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
     protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
-    protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+    protected override void OnTextChanged(EventArgs e) { AccessibleName = Text; Invalidate(); base.OnTextChanged(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { tasteGedrueckt = Keys.None; down = false; Invalidate(); base.OnLostFocus(e); }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode is Keys.Enter or Keys.Space && Enabled)
+        {
+            tasteGedrueckt = e.KeyCode; down = e.KeyCode == Keys.Space; Invalidate();
+            e.Handled = e.SuppressKeyPress = true;
+        }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        // nur wenn die Taste hier gedrückt wurde: ein Enter, das einen Dialog geöffnet hat, löst im neuen Dialog nichts aus
+        if (e.KeyCode == tasteGedrueckt && tasteGedrueckt != Keys.None)
+        {
+            tasteGedrueckt = Keys.None; down = false; Invalidate();
+            e.Handled = true;
+            OnClick(EventArgs.Empty);
+        }
+        base.OnKeyUp(e);
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -291,6 +325,7 @@ class NeonButton : Control
         using (var hb = new LinearGradientBrush(new RectangleF(hr.X, hr.Y - 1, hr.Width, hr.Height + 4), Color.FromArgb(hover ? 34 : 22, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f)) g.FillPath(hb, hp);
         if (Enabled) using (var fp = new Pen(Theme.A(Color.White, hover ? 110 : 60), 1f)) g.DrawLine(fp, r.Right - 16, r.Y + 1.5f, r.Right - 2, r.Y + 11);
         if (Primary && Enabled) { Deco.Sparkle(g, new PointF(r.Right - 9, r.Y + 6), hover ? 2.6f : 2f, Color.White, hover ? 220 : 160); }
+        if (Focused && ShowFocusCues) Theme.FocusRing(g, r, 8);
         var fc = !Enabled ? Theme.Dim : Primary ? Color.White : hover ? acc : Theme.Text;
         var textRect = Rectangle.Round(r);
         if (!string.IsNullOrEmpty(Glyph))
@@ -370,17 +405,24 @@ class NeonDialog : Form
             Deco.Leaf(g, new PointF(head.Width - 170, 14), 8, 30, Theme.LeafOrange, 150); Deco.Leaf(g, new PointF(head.Width - 196, 26), 6, -40, Theme.LeafRed, 120);
             Deco.Divider(g, 0, head.Width - 10, head.Height - 6, accent);
         };
-        var txt = new TextBox { Text = body.Replace("\r\n", "\n").Replace("\n", "\r\n"), Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = sz.Height > 520 ? ScrollBars.Vertical : ScrollBars.None, TabStop = false };
+        var txt = new TextBox { Text = body.Replace("\r\n", "\n").Replace("\n", "\r\n"), Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = sz.Height > 520 ? ScrollBars.Vertical : ScrollBars.None, TabStop = sz.Height > 520 };   // langer Text: mit Tab erreichbar, damit er sich mit Pfeiltasten lesen lässt
         Theme.StyleText(txt, false); txt.ForeColor = Theme.Text; txt.Font = bodyFont;
         var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 46, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Surface, Padding = new Padding(0, 6, 0, 0) };
         var by = new NeonButton(yes, true) { Width = Math.Max(130, TextRenderer.MeasureText(yes, Theme.Ui(9.5f, FontStyle.Bold)).Width + 40), Accent = accent, Margin = new Padding(10, 0, 0, 0) };
         by.Click += (_, _) => { DialogResult = DialogResult.OK; Close(); };
         bar.Controls.Add(by);
-        if (no != null) { var bn = new NeonButton(no) { Width = 130, Margin = new Padding(0) }; bn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); }; bar.Controls.Add(bn); }
+        // Mit Auswahl ist »Abbrechen« der Standard: Enter bestätigt nie versehentlich (Abbruch, Neustart, Installation, Zurücksetzen).
+        // Tab-Reihenfolge wie sichtbar (links »Abbrechen«, rechts die Bestätigung).
+        NeonButton bn = null;
+        if (no != null) { bn = new NeonButton(no) { Width = 130, Margin = new Padding(0), TabIndex = 0 }; bn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); }; bar.Controls.Add(bn); }
+        by.TabIndex = 1;
+        var standard = bn ?? by;
         Controls.Add(txt); Controls.Add(bar); Controls.Add(head);
         foreach (Control c in Controls) if (c is Panel { Dock: DockStyle.Left } sp) { Controls.SetChildIndex(sp, Controls.Count - 1); Padding = new Padding(0, 24, 28, 22); }
-        KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); } else if (e.KeyCode == Keys.Enter) { DialogResult = DialogResult.OK; Close(); } };
-        Shown += (_, _) => by.Focus();
+        KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); } };   // Enter löst der fokussierte Knopf aus
+        ActiveControl = standard;
+        Shown += (_, _) => Win.FokusZeigen(this);
+        Text = title; AccessibleName = title; AccessibleRole = AccessibleRole.Dialog; txt.AccessibleName = title;
         Win.Round(this);
     }
 
@@ -408,4 +450,4 @@ static class Txt
     public static void Draw(IDeviceContext g, string s, Font f, Rectangle r, Color c) => TextRenderer.DrawText(g, s, f, r, c, NP | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     public static void Draw(IDeviceContext g, string s, Font f, Rectangle r, Color c, TextFormatFlags fl) => TextRenderer.DrawText(g, s, f, r, c, fl | NP);
     public static void Draw(IDeviceContext g, string s, Font f, Point p, Color c, TextFormatFlags fl) => TextRenderer.DrawText(g, s, f, p, c, fl | NP);
-}
+}

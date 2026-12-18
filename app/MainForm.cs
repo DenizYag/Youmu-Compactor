@@ -57,7 +57,7 @@ public partial class MainForm : Form
         BackColor = Theme.Bg; ForeColor = Theme.Text; Font = Theme.Ui(9.5f);
         Padding = new Padding(4);
         DoubleBuffered = true;
-        try { Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!); } catch { }
+        try { Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!); } catch (Exception ex) { Protokoll.Fehler("Start: Fenstersymbol", ex); }
         Win.Round(this);
         title = new TitleBar(this) { Badge = Program.IsAdmin ? "ADMIN" : "EINGESCHRÄNKT" };
 
@@ -68,7 +68,7 @@ public partial class MainForm : Form
         statusTimer.Tick += (_, _) => UpdateLiveStatus();
         LocationChanged += (_, _) => { if (WindowState != FormWindowState.Maximized) { var s = Screen.FromHandle(Handle); MaximizedBounds = new Rectangle(s.WorkingArea.X - s.Bounds.X, s.WorkingArea.Y - s.Bounds.Y, s.WorkingArea.Width, s.WorkingArea.Height); } };
         Resize += (_, _) => { Padding = WindowState == FormWindowState.Maximized ? new Padding(0) : new Padding(4); };
-        FormClosing += (_, _) => { try { if (engine is { HasExited: false }) engine.Kill(true); } catch { } SensorHost.Shutdown(); };
+        FormClosing += (_, _) => { try { if (engine is { HasExited: false }) engine.Kill(true); } catch (Exception ex) { Protokoll.Fehler("Schließen: Engine beenden", ex); } SensorHost.Shutdown(); };
     }
 
     protected override CreateParams CreateParams
@@ -232,7 +232,7 @@ public partial class MainForm : Form
         var keep = LoadKeep();
         bool nowKept = t.Kind != "kept";
         foreach (var m in t.Members) { if (nowKept) keep.Add(m.Id); else keep.Remove(m.Id); }
-        try { File.WriteAllText(KeepFile, JsonSerializer.Serialize(keep.OrderBy(x => x)), new UTF8Encoding(false)); } catch { }
+        try { File.WriteAllText(KeepFile, JsonSerializer.Serialize(keep.OrderBy(x => x)), new UTF8Encoding(false)); } catch (Exception ex) { Protokoll.Fehler("Merkliste schreiben", ex); }
         BuildTasks();
         toast.Show(nowKept ? "Bleibt, wie es ist – wird nicht mehr vorgeschlagen" : "Wird wieder vorgeschlagen", nowKept ? Theme.Mute : Theme.Cyan);
     }
@@ -240,7 +240,7 @@ public partial class MainForm : Form
     static HashSet<string> LoadKeep()
     {
         try { return File.Exists(KeepFile) ? JsonSerializer.Deserialize<HashSet<string>>(File.ReadAllText(KeepFile, Encoding.UTF8)) ?? new() : new(); }
-        catch { return new(); }
+        catch (Exception ex) { Protokoll.Fehler("Merkliste lesen", ex); return new(); }
     }
 
     void BuildSensors()
@@ -322,7 +322,7 @@ public partial class MainForm : Form
             .GroupBy(x => x.Id).Select(g => (g.First().Id, g.First().Label, Bytes: g.Sum(x => x.Bytes), Count: g.Key.StartsWith("winget-all") ? UpdateCount() : 1)).ToList();
         try { File.WriteAllText(Path.Combine(WorkDir, "ids.json"), JsonSerializer.Serialize(steps.Select(x => x.Id)), new UTF8Encoding(false)); }
         catch (Exception ex) { toast.Show("Konnte Auswahl nicht speichern: " + ex.Message, Theme.Red); return; }
-        try { File.Delete(Path.Combine(WorkDir, "fixresults.json")); } catch { }
+        try { File.Delete(Path.Combine(WorkDir, "fixresults.json")); } catch (Exception ex) { Protokoll.Fehler("Umsetzen: alte Ergebnisse löschen", ex); }
         scanView.Mode = "fix";
         scanView.BeginFix(steps);
         ShowPage("scan");
@@ -353,65 +353,27 @@ public partial class MainForm : Form
     {
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(WorkDir, "report.json"), Encoding.UTF8));
-            var r = doc.RootElement;
-            // PowerShell 5.1 macht aus Ein-Element-Arrays ein Objekt – Arr() fängt beides ab
-            var fl = Arr(r, "findings").Select(f =>
-            {
-                var fixes = Arr(f, "fixes").Select(x => new FixItem(Str(x, "id"), Str(x, "label"), Bool(x, "admin"), Str(x, "risk"), Bool(x, "confirm"), Str(x, "note"), Bool(x, "available"))).ToList();
-                var sev = Str(f, "sev"); var kind = Str(f, "kind");
-                var pick = Str(f, "pick");
-                if (kind.Length == 0) // älterer Bericht ohne Klartext-Schicht
-                {
-                    var p = fixes.FirstOrDefault(x => !x.Id.StartsWith("open:") && !x.Id.StartsWith("run:") && !x.Id.StartsWith("start-app:"));
-                    pick = p?.Id ?? "";
-                    kind = sev is "ok" or "info" ? "info" : p != null ? "ask" : "manual";
-                }
-                return new Finding(Str(f, "cat"), Str(f, "id"), Str(f, "title"), sev, Str(f, "detail"), Str(f, "rec"), fixes,
-                    f.TryGetProperty("bytes", out var b) && b.ValueKind == JsonValueKind.Number ? b.GetInt64() : 0)
-                {
-                    Kind = kind, Group = Str(f, "group"), STitle = Str(f, "stitle") is { Length: > 0 } st ? st : Str(f, "title"),
-                    SWhy = Str(f, "swhy") is { Length: > 0 } sw ? sw : Str(f, "rec"), Todo = Str(f, "todo"), Pick = pick, DefOff = f.TryGetProperty("defoff", out var dof) && dof.ValueKind == JsonValueKind.True,
-                    Icon = Str(f, "icon"), Sub = Str(f, "sub"), Pending = Bool(f, "pending"),
-                    Ready = f.TryGetProperty("ready", out var rd) ? rd.ValueKind == JsonValueKind.True : fixes.Any(x => x.Id == pick && x.Available)
-                };
-            }).ToList();
-            var sc = r.GetProperty("scores");
-            int ov = Int(sc, "overall");
-            var newCats = new Dictionary<string, (string Name, int Score, int Issues)>();
-            if (sc.TryGetProperty("categories", out var cs) && cs.ValueKind == JsonValueKind.Object)
-                foreach (var c in cs.EnumerateObject())
-                {
-                    int issues = c.Value.TryGetProperty("counts", out var cn) ? new[] { "critical", "high", "medium", "low" }.Sum(k => Int(cn, k)) : 0;
-                    newCats[c.Name] = (Str(c.Value, "name"), Int(c.Value, "score"), issues);
-                }
-            findings = fl; overall = ov;
-            cats.Clear(); foreach (var kv in newCats) cats[kv.Key] = kv.Value;
-            var sys = r.TryGetProperty("system", out var sy) ? sy : default;
-            var time = DateTime.TryParse(Str(r, "time"), out var t) ? t : DateTime.Now;
-            int dur = Int(r, "duration");
+            var d = Bericht.Lesen(File.ReadAllText(Path.Combine(WorkDir, "report.json"), Encoding.UTF8));
+            findings = d.Funde; overall = d.Note;
+            cats.Clear(); foreach (var kv in d.Kategorien) cats[kv.Key] = kv.Value;
 
             overview.Score = overall;
             overview.Headline = overall >= 85 ? "TOP ZUSTAND" : overall >= 65 ? "VERBESSERBAR" : "HANDLUNGSBEDARF";
-            overview.When = $"Scan {time:dd.MM.yyyy · HH:mm}  ·  {Theme.Dur(dur)}";
+            overview.When = $"Scan {d.Zeit:dd.MM.yyyy · HH:mm}  ·  {Theme.Dur(d.Dauer)}";
             overview.Cats = cats.Select(c => (c.Key, c.Value.Name, c.Value.Score, c.Value.Issues)).ToList();
-            overview.SysInfo = new List<(string, string)>
-            {
-                ("", Str(sys, "computer")), ("", Str(sys, "os")), ("", Str(sys, "cpu")), ("", Str(sys, "ram")), ("", Str(sys, "gpu")), ("", "läuft seit " + Str(sys, "uptime"))
-            }.Where(x => x.Item2.Trim().Length > 0 && x.Item2 != "läuft seit ").ToList();
+            overview.SysInfo = d.System;
             LoadHistory();
             overview.Invalidate();
 
-            planSub = findings.FirstOrDefault(f => f.Id == "plan")?.Detail.Replace("\n", "     ") ?? "";
-            groupText.Clear();
-            if (r.TryGetProperty("groups", out var gr) && gr.ValueKind == JsonValueKind.Object)
-                foreach (var gp in gr.EnumerateObject()) { if (gp.Value.ValueKind != JsonValueKind.Array) continue; var a = gp.Value.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.String ? x.GetString() ?? "" : "").ToArray(); if (a.Length >= 2) groupText[gp.Name] = (a[0], a[1]); }
+            planSub = d.PlanText;
+            groupText.Clear(); foreach (var g in d.Gruppen) groupText[g.Key] = g.Value;
             fixResults.Clear(); tasks.Clear();
             BuildTasks();
             return true;
         }
         catch (Exception ex)
         {
+            Protokoll.Fehler("Bericht lesen", ex);
             txtLog.AppendText("Bericht nicht lesbar: " + ex.Message + "\r\n");
             if (overall < 0) { overview.Headline = "BEREIT"; overview.When = "Noch kein gültiger Scan"; }
             return false;
@@ -423,42 +385,16 @@ public partial class MainForm : Form
         fixResults.Clear();
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(WorkDir, "fixresults.json"), Encoding.UTF8));
-            if (doc.RootElement.TryGetProperty("results", out var res) && res.ValueKind == JsonValueKind.Object)
-                foreach (var p in res.EnumerateObject())
-                    fixResults[p.Name] = new FixResult(Bool(p.Value, "ok"), Str(p.Value, "msg"))
-                    {
-                        Reboot = Bool(p.Value, "reboot"), Skipped = Bool(p.Value, "skipped"),
-                        Url = SafeUrl(Str(p.Value, "url")), From = Str(p.Value, "from"), To = Str(p.Value, "to")
-                    };
+            foreach (var (id, res) in Bericht.LiesErgebnisse(File.ReadAllText(Path.Combine(WorkDir, "fixresults.json"), Encoding.UTF8))) fixResults[id] = res;
         }
-        catch (Exception ex) { txtLog.AppendText("Ergebnisse nicht lesbar: " + ex.Message + "\r\n"); }
+        catch (Exception ex) { Protokoll.Fehler("Ergebnisse lesen", ex); txtLog.AppendText("Ergebnisse nicht lesbar: " + ex.Message + "\r\n"); }
     }
 
     void LoadHistory()
     {
-        try
-        {
-            // eine kaputte Datei soll nicht den ganzen Verlauf leeren
-            overview.History = Directory.GetFiles(Path.Combine(WorkDir, "reports"), "scan-*.json").OrderByDescending(x => x).Take(10).Reverse()
-                .Select(fn => { try { using var doc = JsonDocument.Parse(File.ReadAllText(fn, Encoding.UTF8)); return doc.RootElement.GetProperty("scores").GetProperty("overall").GetInt32(); } catch { return -1; } })
-                .Where(v => v >= 0).ToList();
-        }
-        catch { overview.History = new(); }
+        try { overview.History = Bericht.Verlauf(Path.Combine(WorkDir, "reports"), Protokoll.Fehler); }
+        catch (Exception ex) { Protokoll.Fehler("Verlauf lesen", ex); overview.History = new(); }
     }
-
-    static string Str(JsonElement e, string p) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(p, out var v) ? v.ValueKind switch
-    {
-        JsonValueKind.String => v.GetString() ?? "",
-        JsonValueKind.Null or JsonValueKind.Undefined => "",
-        JsonValueKind.Array => string.Join("\n", v.EnumerateArray().Select(x => x.ToString())),
-        _ => v.ToString()
-    } : "";
-    static int Int(JsonElement e, string p) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(p, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : 0;
-    static bool Bool(JsonElement e, string p) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(p, out var v) && (v.ValueKind == JsonValueKind.True || v.ValueKind == JsonValueKind.String && v.GetString() is "true" or "True" or "1");
-    /// Nur http(s)-Links öffnen (Suchlink aus fixresults.json).
-    static string SafeUrl(string u) => Uri.TryCreate(u?.Trim() ?? "", UriKind.Absolute, out var x) && (x.Scheme == Uri.UriSchemeHttps || x.Scheme == Uri.UriSchemeHttp) ? x.AbsoluteUri : "";
-    static IEnumerable<JsonElement> Arr(JsonElement e, string p) => e.TryGetProperty(p, out var v) ? v.ValueKind == JsonValueKind.Array ? v.EnumerateArray().ToList() : v.ValueKind == JsonValueKind.Object ? new List<JsonElement> { v } : new List<JsonElement>() : new List<JsonElement>();
 
     // ---------------------------------------------------------------- Aufgaben
     static readonly string[] KindOrder = { "auto", "plan", "ask", "manual", "pending", "report", "kept" };
@@ -582,11 +518,11 @@ public partial class MainForm : Form
                 var arr = doc.RootElement.ValueKind == JsonValueKind.Array ? doc.RootElement.EnumerateArray().ToList() : new List<JsonElement> { doc.RootElement };
                 foreach (var e in arr.AsEnumerable().Reverse())
                 {
-                    bool undone = Bool(e, "undone");
-                    var t = DateTime.TryParse(Str(e, "time"), out var dt) ? dt.ToString("dd.MM.yyyy  HH:mm") : "";
-                    var where = Str(e, "kind") == "service" ? "Dienst " + Str(e, "name") : Str(e, "path").Replace("Microsoft.PowerShell.Core\\Registry::", "") + " › " + Str(e, "name");
-                    var it = new ListViewItem(t) { Tag = undone ? null : Str(e, "uid"), UseItemStyleForSubItems = false, ForeColor = undone ? Theme.Dim : Theme.Mute, Font = lvUndo.Font };
-                    it.SubItems.Add(Str(e, "label"), undone ? Theme.Dim : Theme.Text, Theme.Surface, lvUndo.Font);
+                    bool undone = Bericht.Bool(e, "undone");
+                    var t = DateTime.TryParse(Bericht.Str(e, "time"), out var dt) ? dt.ToString("dd.MM.yyyy  HH:mm") : "";
+                    var where = Bericht.Str(e, "kind") == "service" ? "Dienst " + Bericht.Str(e, "name") : Bericht.Str(e, "path").Replace("Microsoft.PowerShell.Core\\Registry::", "") + " › " + Bericht.Str(e, "name");
+                    var it = new ListViewItem(t) { Tag = undone ? null : Bericht.Str(e, "uid"), UseItemStyleForSubItems = false, ForeColor = undone ? Theme.Dim : Theme.Mute, Font = lvUndo.Font };
+                    it.SubItems.Add(Bericht.Str(e, "label"), undone ? Theme.Dim : Theme.Text, Theme.Surface, lvUndo.Font);
                     it.SubItems.Add(where, Theme.Dim, Theme.Surface, lvUndo.Font);
                     it.SubItems.Add(undone ? "zurückgesetzt" : "aktiv", undone ? Theme.Dim : Theme.Lime, Theme.Surface, lvUndo.Font);
                     lvUndo.Items.Add(it);

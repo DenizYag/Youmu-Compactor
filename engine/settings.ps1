@@ -68,7 +68,7 @@ function Test-OsSettings {
         $lic = Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL" -Property LicenseStatus -ErrorAction Stop | Select-Object -First 1
         if ($lic.LicenseStatus -ne 1) { Add-Finding windows activation 'Windows ist nicht aktiviert' 'medium' '' 'Ohne Aktivierung sind Personalisierung und manche Funktionen gesperrt.' @(New-Fix 'open:ms-settings:activation' 'Aktivierung öffnen') }
         else { Add-Finding windows activation 'Windows ist aktiviert' 'ok' }
-    } catch {}
+    } catch { Write-PcLog "Aktivierungsstatus nicht gelesen ($($_.Exception.GetType().Name))" }
     # Zeitsynchronisation
     $w32 = (w32tm /query /status 2>$null) -join "`n"
     if ($w32 -match '(Last Successful Sync Time|Letzte erfolgreiche Synchronisierungszeit)\s*:\s*(.+)') { Add-Finding windows timesync ("Uhrzeit-Synchronisierung: zuletzt {0}" -f $matches[2].Trim()) 'ok' }
@@ -78,7 +78,7 @@ function Test-OsSettings {
         if ($mp.PUAProtection -ne 1) { Add-Finding windows tw-security-pua 'Schutz vor potenziell unerwünschten Apps (PUA) ist aus' 'medium' '' 'Blockt Adware, Toolbars, Krypto-Miner und Installer mit »Beipack«-Software.' @(New-Fix 'pua-on' 'PUA-Schutz einschalten' -Admin -Note 'Rückgängig in Windows-Sicherheit → App- & Browsersteuerung.') }
         else { Add-Finding windows tw-security-pua 'PUA-Schutz ist aktiv' 'ok' }
         if ($mp.MAPSReporting -eq 0) { Add-Finding windows tw-security-cloud 'Cloudbasierter Virenschutz ist aus' 'medium' '' 'Der Cloud-Schutz erkennt neue Bedrohungen viel schneller.' @(New-Fix 'open:windowsdefender://threatsettings' 'Einstellungen öffnen') }
-    } catch {}
+    } catch { Write-PcLog "Defender-Einstellungen nicht gelesen ($($_.Exception.GetType().Name))" }
     # Benachrichtigungs-Flut
     $nt = Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications' 'ToastEnabled'
     if ($nt -eq 0) { Add-Finding windows toasts 'Alle Benachrichtigungen sind aus' 'info' '' 'Wichtige Hinweise (z. B. Virenfunde) siehst du dann nicht.' }
@@ -139,6 +139,11 @@ function Invoke-Undo([string[]]$Uids) {
                     } else { Remove-ItemProperty -LiteralPath $e.path -Name $e.name -ErrorAction SilentlyContinue }
                 }
                 'service' { Set-Service -Name $e.name -StartupType $e.old }
+                'powerplan' {
+                    if ($e.name -notmatch '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$') { throw 'Ungültige Energieplan-Kennung' }
+                    powercfg /setactive $e.name
+                    if ($LASTEXITCODE -ne 0) { throw 'Der frühere Energieplan existiert nicht mehr oder ließ sich nicht aktivieren' }
+                }
                 'junction' { Undo-GameMove $e.path $e.name }
                 'moved' { Undo-DataMove $e.path $e.name }
                 'task' { Enable-ScheduledTask -TaskPath $e.path -TaskName $e.name -ErrorAction Stop | Out-Null }
@@ -161,7 +166,7 @@ function Invoke-Undo([string[]]$Uids) {
 function Test-Sensors {
     # Vollständige Sensor-Diagnose im Scan: alles, was der Tab »Sensoren« zeigt, wird gemessen und bewertet
     if (-not ('PcOpt.Sensors' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'sensors.cs') -ReferencedAssemblies System.Core }
-    $l = @(); try { $l = @([PcOpt.Sensors]::Read()) } catch {}
+    $l = @(); try { $l = @([PcOpt.Sensors]::Read()) } catch { Write-PcLog "Sensoren nicht gelesen ($($_.Exception.GetType().Name))" }
     $rows = New-Object System.Collections.Generic.List[string]
     # Zeile im Format wie die BIOS-Übersicht: Name|Wert|optimal/gut/optimierbar/schlecht/info|Tipp
     $row = { param($k, $v, $r, $tip) $rows.Add(('{0}|{1}|{2}|{3}' -f $k, $v, $r, ($tip -replace "`n", ' ¶ '))) }
@@ -228,7 +233,7 @@ function Test-Sensors {
         $os = Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory, TotalVisibleMemorySize
         $used = [math]::Round(100 - $os.FreePhysicalMemory / $os.TotalVisibleMemorySize * 100)
         & $row 'Arbeitsspeicher belegt' ('{0} % von {1:N0} GB' -f $used, ($os.TotalVisibleMemorySize / 1MB)) (& $rate $used 60 80 92) $(if ($used -ge 80) { 'Wenig freier RAM: Programme im Hintergrund schließen oder Autostart aufräumen; bei Spielen ggf. RAM aufrüsten.' } else { '' })
-    } catch {}
+    } catch { Write-PcLog "Arbeitsspeicher nicht gelesen ($($_.Exception.GetType().Name))" }
 
     # ---- Laufwerke (SMART aus »Laufwerks-Gesundheit« und Sensoren)
     foreach ($d in @($Sync.Data.DiskTemps)) {
@@ -253,7 +258,7 @@ function Test-Sensors {
             Add-Finding hardware stress ("Belastungstest vom {0:dd.MM.yyyy}: Kühlung {1}" -f [datetime]$s.time, $s.rating) $sev $s.summary $s.advice
             $rr = switch ($s.rating) { 'sehr gut' { 'optimal' } 'gut' { 'gut' } 'akzeptabel' { 'optimierbar' } 'schlecht' { 'schlecht' } default { 'info' } }
             & $row 'Kühlung unter Volllast' ("{0} ({1:dd.MM.yyyy})" -f $s.rating, [datetime]$s.time) $rr "$($s.advice)"
-        } catch {}
+        } catch { Write-PcLog "Belastungstest-Ergebnis nicht gelesen ($($_.Exception.GetType().Name))" }
     } else {
         Add-Finding hardware stress 'Noch kein CPU-Belastungstest gemacht' 'info' '' 'Im Tab »Sensoren« den 60-Sekunden-Test starten: bewertet Kühlung und erkennt Drosselung.'
         & $row 'Kühlung unter Volllast' 'noch nicht getestet' 'info' 'Im Tab »Sensoren« den 60-Sekunden-Belastungstest starten – erst dann ist die Kühlung wirklich bewertet.'

@@ -20,10 +20,53 @@ class NavBar : PaintedControl, Deco.IBackdrop
     public string Selected { get; set; }
     public Dictionary<string, string> Badges = new();
     public event Action<string> Navigate;
-    int hover = -1;
+    int hover = -1, fokus = -1;   // fokus: Eintrag, den die Tastatur ansteuert
+    Keys tasteGedrueckt;
     const int Top0 = 20, ItemH = 46;
 
-    public NavBar() { Dock = DockStyle.Left; Width = 216; BackColor = Theme.Bg; Cursor = Cursors.Hand; }
+    public NavBar()
+    {
+        Dock = DockStyle.Left; Width = 216; BackColor = Theme.Bg; Cursor = Cursors.Hand;
+        TabStop = true; AccessibleName = "Bereiche"; AccessibleRole = AccessibleRole.List;
+        ControlAdded += (_, e) => e.Control.TabStop = false;   // das Maskottchen ist nur Schmuck, kein Tab-Halt
+    }
+
+    Rectangle ItemRect(int i) => new(12, Top0 + i * ItemH, Width - 24, ItemH - 6);
+
+    // ---- Tastatur: Tab erreicht die Liste, Pfeiltasten/Pos1/Ende wählen, Enter/Leertaste öffnen den Bereich
+    protected override bool IsInputKey(Keys k) => k is Keys.Up or Keys.Down or Keys.Home or Keys.End || base.IsInputKey(k);
+    protected override void OnGotFocus(EventArgs e) { fokus = Math.Max(0, Items.FindIndex(i => i.Key == Selected)); Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { tasteGedrueckt = Keys.None; Invalidate(); base.OnLostFocus(e); }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        int n = Items.Count, neu = fokus;
+        if (e.KeyCode == Keys.Down) neu = Math.Min(n - 1, fokus + 1);
+        else if (e.KeyCode == Keys.Up) neu = Math.Max(0, fokus - 1);
+        else if (e.KeyCode == Keys.Home) neu = 0;
+        else if (e.KeyCode == Keys.End) neu = n - 1;
+        else if (e.KeyCode is Keys.Enter or Keys.Space) { tasteGedrueckt = e.KeyCode; e.Handled = e.SuppressKeyPress = true; }
+        if (neu != fokus) { fokus = neu; e.Handled = true; Invalidate(); }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        if (e.KeyCode == tasteGedrueckt && tasteGedrueckt != Keys.None && fokus >= 0 && fokus < Items.Count)
+        {
+            tasteGedrueckt = Keys.None; e.Handled = true;
+            Navigate?.Invoke(Items[fokus].Key);
+        }
+        base.OnKeyUp(e);
+    }
+
+    protected override AccessibleObject CreateAccessibilityInstance() => new ZeichenTeile(this, () =>
+        Items.Select((it, i) =>
+        {
+            var plakette = Badges.TryGetValue(it.Key, out var b) && !string.IsNullOrEmpty(b) ? ", " + b : "";
+            var zustand = AccessibleStates.Focusable | AccessibleStates.Selectable | (it.Key == Selected ? AccessibleStates.Selected : 0);
+            return new ZeichenTeile.Teil(it.Text + plakette, AccessibleRole.ListItem, ItemRect(i), zustand, () => Navigate?.Invoke(it.Key));
+        }).ToList());
 
     /// Maskottchen unten bekommt nur den Platz unter den Menüpunkten (überdeckt sonst »Protokoll«).
     protected override void OnResize(EventArgs e)
@@ -51,7 +94,9 @@ class NavBar : PaintedControl, Deco.IBackdrop
         {
             var it = Items[i]; bool sel = it.Key == Selected;
             var r = new RectangleF(12, Top0 + i * ItemH, Width - 24, ItemH - 6);
-            if (sel || i == hover)
+            bool tastaturFokus = Focused && ShowFocusCues && i == fokus;
+            bool hv = i == hover || tastaturFokus;   // Tastaturfokus zeigt wie Hover, dazu der Rahmen
+            if (sel || hv)
             {
                 using var p = Theme.Round(r, 10);
                 using (var gb = new SolidBrush(Theme.A(Theme.Bg, 150))) g.FillPath(gb, p);
@@ -59,7 +104,8 @@ class NavBar : PaintedControl, Deco.IBackdrop
                 g.FillPath(b, p);
                 if (sel) Theme.GlowLine(g, new PointF(r.X + 1, r.Y + 10), new PointF(r.X + 1, r.Bottom - 10), Theme.Cyan, 2.5f);
             }
-            var col = sel ? Theme.Cyan : i == hover ? Theme.Text : Theme.Mute;
+            var col = sel ? Theme.Cyan : hv ? Theme.Text : Theme.Mute;
+            if (tastaturFokus) Theme.FocusRing(g, r, 10);
             Txt.Draw(g, it.Glyph, gf, new Rectangle((int)r.X + 14, (int)r.Y, 28, (int)r.Height), col, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
             if (sel) { Theme.GlowText(g, it.Text, tfb, Theme.Cyan, new PointF(r.X + 52, r.Y + r.Height / 2 - 9), 4); Deco.Crystal(g, new PointF(r.Right - 12, r.Bottom - 6), 14, 6, 18, Theme.Cyan, 150); Deco.Crystal(g, new PointF(r.Right - 18, r.Bottom - 5), 9, 4.5f, -16, Theme.Magenta, 130); }
             else Txt.Draw(g, it.Text, tf, new Rectangle((int)r.X + 52, (int)r.Y, (int)r.Width - 60, (int)r.Height), col, TextFormatFlags.VerticalCenter);
@@ -92,10 +138,12 @@ class OverviewView : PaintedControl, Deco.IBackdrop
     public readonly NeonButton BtnTasks = new("AUFGABEN") { Glyph = "\uE762", Height = 44 };
     public readonly NeonButton BtnAdmin = new("ALS ADMIN NEU STARTEN") { Glyph = "\uE7EF", Height = 40 };
     readonly List<(RectangleF R, string Key)> hits = new();
-    int hoverTile = -1;
+    int hoverTile = -1, fokusTile = -1, tileSpalten = 1;   // fokusTile: Kachel, die die Tastatur ansteuert
+    Keys tasteGedrueckt;
 
     public OverviewView()
     {
+        AccessibleName = "Übersicht"; AccessibleRole = AccessibleRole.Grouping; TabStop = false;
         BtnFix.Font = Theme.Ui(11.5f, FontStyle.Bold);
         Controls.Add(BtnFix); Controls.Add(BtnTasks); Controls.Add(BtnScan);
         BtnAdmin.Visible = !Program.IsAdmin;
@@ -120,8 +168,47 @@ class OverviewView : PaintedControl, Deco.IBackdrop
         if (h >= 0) CategoryClicked?.Invoke(hits[h].Key);
     }
 
+    // ---- Tastatur: Bereichs-Kacheln mit Pfeiltasten wählen, Enter/Leertaste öffnen sie (wie ein Klick)
+    protected override bool IsInputKey(Keys k) => k is Keys.Up or Keys.Down or Keys.Left or Keys.Right or Keys.Home or Keys.End || base.IsInputKey(k);
+    protected override void OnGotFocus(EventArgs e) { if (fokusTile < 0 || fokusTile >= hits.Count) fokusTile = 0; Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { tasteGedrueckt = Keys.None; Invalidate(); base.OnLostFocus(e); }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        int n = hits.Count, neu = fokusTile;
+        if (n > 0)
+        {
+            if (e.KeyCode == Keys.Right) neu = Math.Min(n - 1, fokusTile + 1);
+            else if (e.KeyCode == Keys.Left) neu = Math.Max(0, fokusTile - 1);
+            else if (e.KeyCode == Keys.Down) neu = Math.Min(n - 1, fokusTile + tileSpalten);
+            else if (e.KeyCode == Keys.Up) neu = Math.Max(0, fokusTile - tileSpalten);
+            else if (e.KeyCode == Keys.Home) neu = 0;
+            else if (e.KeyCode == Keys.End) neu = n - 1;
+            else if (e.KeyCode is Keys.Enter or Keys.Space) { tasteGedrueckt = e.KeyCode; e.Handled = e.SuppressKeyPress = true; }
+        }
+        if (neu != fokusTile) { fokusTile = neu; e.Handled = true; Invalidate(); }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        if (e.KeyCode == tasteGedrueckt && tasteGedrueckt != Keys.None && fokusTile >= 0 && fokusTile < hits.Count)
+        {
+            tasteGedrueckt = Keys.None; e.Handled = true;
+            CategoryClicked?.Invoke(hits[fokusTile].Key);
+        }
+        base.OnKeyUp(e);
+    }
+
+    protected override AccessibleObject CreateAccessibilityInstance() => new ZeichenTeile(this, () =>
+        hits.Select((h, i) => i < Cats.Count
+            ? new ZeichenTeile.Teil($"{Cats[i].Name}, Note {Cats[i].Score} von 100, {(Cats[i].Issues > 0 ? Cats[i].Issues + " Punkte" : "alles in Ordnung")}", AccessibleRole.PushButton, Rectangle.Round(h.R), AccessibleStates.Focusable, () => CategoryClicked?.Invoke(h.Key))
+            : null).Where(t => t != null).ToList());
+
     protected override void OnPaint(PaintEventArgs e)
     {
+        // Kacheln gibt es erst nach dem ersten Scan; ohne sie ist die Fläche kein Tab-Halt
+        TabStop = Score >= 0 && Cats.Count > 0;
         var g = e.Graphics; Theme.Hq(g); Deco.Backdrop(g, this); hits.Clear();
         // ---- Note
         var col = Score >= 0 ? Theme.ScoreColor(Score) : Theme.Dim;
@@ -203,16 +290,18 @@ class OverviewView : PaintedControl, Deco.IBackdrop
         }
         using (var lf = Theme.Ui(8f, FontStyle.Bold)) Txt.Draw(g, "BEREICHE", lf, new Point((int)x0, 152), Theme.Mute);
         Deco.Divider(g, x0 + 90, x0 + w, 160, Theme.Silver);
-        int cols = w > 900 ? 4 : w > 620 ? 3 : 2;
+        int cols = w > 900 ? 4 : w > 620 ? 3 : 2; tileSpalten = cols;
         float cw = (w - 14 * (cols - 1)) / cols, ch = 96;
         for (int i = 0; i < Cats.Count; i++)
         {
             var (key, name, sc, issues) = Cats[i];
             var r = new RectangleF(x0 + (i % cols) * (cw + 14), 180 + (i / cols) * (ch + 14), cw, ch);
             hits.Add((r, key));
-            bool hv = hits.Count - 1 == hoverTile;
+            bool tastaturFokus = Focused && ShowFocusCues && hits.Count - 1 == fokusTile;
+            bool hv = hits.Count - 1 == hoverTile || tastaturFokus;   // Tastaturfokus zeigt wie Hover, dazu der Rahmen
             var c = Theme.ScoreColor(sc);
             Card(g, r, hv ? Theme.A(Theme.Cyan, 160) : Theme.Line, hv);
+            if (tastaturFokus) Theme.FocusRing(g, r, 12);
             using var nf = Theme.Ui(9.5f, FontStyle.Bold);
             Txt.Draw(g, name, nf, new Rectangle((int)r.X + 16, (int)r.Y + 12, (int)cw - 80, 22), Theme.Text, TextFormatFlags.EndEllipsis);
             using var sf = Theme.Display(22f);
@@ -256,14 +345,15 @@ class Toast : PaintedControl
 {
     readonly System.Windows.Forms.Timer t = new() { Interval = 4500 };
     string msg; Color accent = Theme.Cyan;
-    public Toast() { Visible = false; Height = 52; t.Tick += (_, _) => { t.Stop(); Visible = false; }; }
+    public Toast() { Visible = false; Height = 52; TabStop = false; AccessibleRole = AccessibleRole.Alert; t.Tick += (_, _) => { t.Stop(); Visible = false; }; }
     public void Show(string text, Color? c = null)
     {
-        msg = text; accent = c ?? Theme.Cyan;
+        msg = text; accent = c ?? Theme.Cyan; AccessibleName = text;
         using var f = Theme.Ui(10f, FontStyle.Bold);
         Width = Math.Min(620, TextRenderer.MeasureText(text, f).Width + 70);
         if (Parent != null) Location = new Point(Parent.Width - Width - 28, Parent.Height - Height - 24);
         Visible = true; BringToFront(); Invalidate(); t.Stop(); t.Start();
+        AccessibilityNotifyClients(AccessibleEvents.NameChange, -1);
     }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -388,7 +478,7 @@ class ReportDialog : Form
                     {
                         var url = o.Url;
                         var link = new LinkLabel { Text = "Lösung suchen (Websuche nach dem Hersteller-Update)", Font = msgF, AutoSize = true, LinkColor = Theme.Cyan, ActiveLinkColor = Theme.Magenta, VisitedLinkColor = Theme.Violet, BackColor = Theme.Surface, Padding = new Padding(0, 2, 0, 4) };
-                        link.LinkClicked += (_, _) => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch { } };
+                        link.LinkClicked += (_, _) => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch (Exception ex) { Protokoll.Fehler("Bericht: Link öffnen", ex); } };
                         Add(link);
                     }
                 }
@@ -412,13 +502,31 @@ class ReportDialog : Form
         if (file.Length > 0)
         {
             var open = new NeonButton("Textbericht öffnen") { Width = 180, Margin = new Padding(0, 0, 10, 0) };
-            open.Click += (_, _) => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = true }); } catch { } };
+            open.Click += (_, _) => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = true }); } catch (Exception ex) { Protokoll.Fehler("Bericht: Textbericht öffnen", ex); } };
             bar.Controls.Add(open);
+            open.TabIndex = 0;
         }
+        // Tab-Reihenfolge wie sichtbar (links nach rechts): Textbericht, Später, Neu scannen
+        no.TabIndex = 1; yes.TabIndex = 2;
         Controls.Add(list); Controls.Add(bar); Controls.Add(head);
         KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); } };
-        Shown += (_, _) => yes.Focus();
+        Shown += (_, _) => { yes.Focus(); Win.FokusZeigen(this); };
+        base.Text = "Dein Bericht"; AccessibleName = "Dein Bericht"; AccessibleRole = AccessibleRole.Dialog; list.AccessibleName = "Ergebnisse";
         Win.Round(this);
+    }
+
+    /// Pfeiltasten, Bild auf/ab, Pos1/Ende blättern die Ergebnisliste (die Knöpfe brauchen diese Tasten nicht).
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        int y = -list.AutoScrollPosition.Y, seite = Math.Max(40, list.ClientSize.Height - 40);
+        int? neu = keyData switch
+        {
+            Keys.Up => y - 40, Keys.Down => y + 40, Keys.PageUp => y - seite, Keys.PageDown => y + seite,
+            Keys.Home => 0, Keys.End => int.MaxValue / 2, _ => null,
+        };
+        if (neu == null) return base.ProcessCmdKey(ref msg, keyData);
+        list.AutoScrollPosition = new Point(0, Math.Max(0, neu.Value));
+        return true;
     }
 
     protected override void OnPaint(PaintEventArgs e)
