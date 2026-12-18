@@ -30,6 +30,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="YoumuCompactor.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="..\engine\*.ps1;..\engine\sensors.cs" LogicalName="engine\%(Filename)%(Extension)" />
     <Compile Include="..\engine\sensors.cs" Link="sensors.cs" />
     <!-- das gewählte Programm-Icon (app.ico bzw. assets\youmu.ico) auch fürs Fenster/die Taskleiste -->
