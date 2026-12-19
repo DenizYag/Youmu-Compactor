@@ -70,7 +70,7 @@ function Set-SimpleView {
             '^(bios|sensor)-overview$' { $kind = 'report'; $st = $f.title; $todo = $f.detail }
             '^bios-old$' { $kind = 'manual'; $st = 'BIOS aktualisieren'; $todo = $f.rec }
             '^pcie-width$' { $kind = 'manual'; $st = 'Grafikkarte richtig einstecken'; $todo = $f.rec }
-            '^hvci$' { $kind = 'ask'; $st = 'Speicherintegrität ausschalten (mehr FPS)' }
+            '^hvci$' { $kind = 'manual'; $st = 'Speicherintegrität einschalten (Schutz vor schädlichen Treibern)'; $todo = $f.rec }
             '^bios-rebar$' { $st = 'Resizable BAR einschalten (mehr FPS)' }
             '^bios-svm$' { $st = 'Virtualisierung im BIOS einschalten' }
             '^cooling$' { $st = 'Kühlung verbessern' }
@@ -144,7 +144,7 @@ function Set-SimpleView {
             $f.fixes = @($fx) + @(New-Fix 'run:fw-reboot' 'Ins BIOS neu starten'); $fx = @($f.fixes)
         }
         if ($keep -contains $id) { $kind = 'kept'; $f.kept = $true }
-        # Wartet auf Neustart: schon erledigt (pending.json) oder von der Prüfung selbst erkannt (z. B. Speicherintegrität)
+        # Wartet auf Neustart: schon erledigt (pending.json) oder von der Prüfung selbst erkannt
         $isPend = [bool]$f.pending -or ($pend.Count -and @($fx | Where-Object { $pend -contains "$($_.id)" }).Count)
         if ($isPend) {
             $f.pending = $true

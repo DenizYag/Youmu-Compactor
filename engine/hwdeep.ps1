@@ -21,6 +21,15 @@ function Get-BiosHow([string]$What) {
     }
 }
 
+$script:HvciHow = "Schützt Windows vor schädlichen Treibern; manche Spiele mit Anti-Cheat verlangen sie. Kann in Spielen ein paar FPS kosten.`n1. Windows-Sicherheit öffnen → »Gerätesicherheit« → »Details zur Kernisolierung«.`n2. »Speicherintegrität« einschalten. Nennt Windows einen unverträglichen Treiber, erst das zugehörige Programm aktualisieren.`n3. PC neu starten."
+
+# Laufzeit und eingestellter Wert der Speicherintegrität: an, aus oder erst nach dem Neustart anders
+function Get-HvciZustand([bool]$Laeuft, $Eingestellt) {
+    if ($Laeuft) { if ("$Eingestellt" -eq '0') { return 'aus-neustart' }; return 'an' }
+    if ("$Eingestellt" -eq '1') { return 'an-neustart' }
+    'aus'
+}
+
 function Test-DeepHardware {
     # --- Arbeitsspeicher-Bestückung
     $mods = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue)
@@ -134,13 +143,15 @@ function Test-DeepHardware {
     }
     $dg = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard Win32_DeviceGuard -EA SilentlyContinue
     $hvciRun = $dg -and @($dg.SecurityServicesRunning) -contains 2
-    # Der Fix »hvci-off« setzt den konfigurierten Wert; die Laufzeit (SecurityServicesRunning) folgt erst nach dem Neustart.
+    # Nur lesen und beraten: Die App schaltet diesen Schutz nie aus. Eingestellter Wert und Laufzeit weichen bis zum Neustart voneinander ab.
     $hvciCfg = Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' 'Enabled'
-    $hvciWait = $hvciRun -and $null -ne $hvciCfg -and "$hvciCfg" -eq '0'
-    $hvci = $hvciRun -and -not $hvciWait
-    if ($hvciWait) { Add-Row 'Speicherintegrität' 'aus (nach Neustart)' 'gut' 'Ist schon ausgeschaltet, läuft aber bis zum nächsten Neustart weiter. PC neu starten.' }
-    elseif ($hvci) { Add-Row 'Speicherintegrität' 'an' 'gut' 'Sicher, kostet aber ca. 5 % FPS. Für mehr Leistung: Aufgabe »Speicherintegrität ausschalten« anhaken.' }
-    else { Add-Row 'Speicherintegrität' 'aus' 'gut' 'Maximale Spieleleistung. Dafür nur Programme aus sicheren Quellen installieren.' }
+    $hvci = Get-HvciZustand $hvciRun $hvciCfg
+    switch ($hvci) {
+        'an' { Add-Row 'Speicherintegrität' 'an' 'optimal' 'Schützt Windows vor schädlichen Treibern. Nichts zu tun.' }
+        'an-neustart' { Add-Row 'Speicherintegrität' 'an (nach Neustart)' 'gut' 'Ist eingeschaltet, wirkt aber erst nach einem Neustart. Bleibt das so, blockiert meist ein alter Treiber; Windows-Sicherheit nennt ihn.' }
+        'aus-neustart' { Add-Row 'Speicherintegrität' 'aus (nach Neustart)' 'optimierbar' $script:HvciHow }
+        default { Add-Row 'Speicherintegrität' 'aus' 'optimierbar' $script:HvciHow }
+    }
     $Sync.Data.BiosRows = $rows
     $nOpt = @($rows | Where-Object { ($_ -split '\|')[2] -eq 'optimal' }).Count
     $nBad = @($rows | Where-Object { ($_ -split '\|')[2] -in 'optimierbar', 'schlecht' }).Count
@@ -161,9 +172,8 @@ function Test-DeepHardware {
         Add-Finding hardware bios "$bname – aktuell genug" 'ok' $bdet 'Nichts zu tun. Ein Update lohnt nur bei CPU-Wechsel, Sicherheitslücken oder Stabilitätsproblemen; dann die Version auf der Herstellerseite vergleichen. Während eines Updates den Strom nicht trennen.' $bfx
     }
 
-    # --- Speicherintegrität (HVCI): Sicherheit gegen Spieleleistung
-    if ($hvciWait) {
-        Add-Finding performance hvci 'Speicherintegrität: ausgeschaltet, wartet auf Neustart' 'info' 'Eingestellt: aus. Läuft noch: an (bis zum Neustart).' 'Die Änderung ist gespeichert und wirkt nach dem nächsten Neustart.' @(New-Fix 'hvci-off' 'Speicherintegrität ausschalten (Neustart nötig)' -Admin -Risk medium)
-        $Sync.Findings[$Sync.Findings.Count - 1].pending = $true
+    # --- Speicherintegrität (HVCI): ist sie aus, zum Einschalten raten (nie selbst umschalten, ein alter Treiber kann dagegen sprechen)
+    if ($dg -and $hvci -like 'aus*') {
+        Add-Finding security hvci 'Speicherintegrität ist aus' 'low' '' $script:HvciHow @(New-Fix 'open:windowsdefender:' 'Windows-Sicherheit öffnen')
     }
-    if ($hvci) { Add-Finding performance hvci 'Speicherintegrität kostet Spieleleistung' 'low' '' 'Windows-Schutzfunktion, die Treiber überwacht. Kostet in Spielen etwa 5 % FPS. Ausschalten nur, wenn du keine fragwürdigen Programme/Cheats/Cracks installierst.' @(New-Fix 'hvci-off' 'Speicherintegrität ausschalten (Neustart nötig)' -Admin -Risk medium) }}
+}

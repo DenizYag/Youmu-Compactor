@@ -376,7 +376,7 @@ public partial class MainForm : Form
         });
     }
 
-    void StartFix()
+    async void StartFix()
     {
         var chosen = tasks.Where(t => t.WillRun).ToList();
         if (busy || chosen.Count == 0) return;
@@ -390,6 +390,7 @@ public partial class MainForm : Form
         if (!FixConfirm.Ask(this, chosen, sb.ToString())) { UpdateFixButton(); return; }
         chosen = chosen.Where(t => t.WillRun).ToList();
         UpdateFixButton();
+        if (!await ProgrammeSchliessen(chosen.SelectMany(t => t.FixIds).ToList())) return;
         var steps = chosen.SelectMany(t => t.Active.Select(m => (Id: t.PickOf(m), Label: $"{t.Title}>{(t.Members.Count > 1 ? m.STitle : "Ausführen")}", m.Bytes)))
             .GroupBy(x => x.Id).Select(g => (g.First().Id, g.First().Label, Bytes: g.Sum(x => x.Bytes), Count: g.Key.StartsWith("winget-all") ? UpdateCount() : 1)).ToList();
         try { File.WriteAllText(Path.Combine(WorkDir, "ids.json"), JsonSerializer.Serialize(steps.Select(x => x.Id)), new UTF8Encoding(false)); }
@@ -404,16 +405,38 @@ public partial class MainForm : Form
             bool gestoppt = stoppAngefordert;   // Nutzer hat »Vorgang stoppen« gewählt: Rest wurde nicht gestartet
             LoadFixResults();
             var outs = Outcomes(steps.Select(x => x.Id).ToList());
-            int ok = outs.Count(o => o.State is "ok" or "reboot"), bad = outs.Count(o => o.State is "err" or "timeout");
+            int ok = outs.Count(o => o.State is "ok" or "reboot"), bad = outs.Count(o => o.State is "err" or "timeout"), aus = outs.Count(o => o.State == "skip");
             if (!complete) bad = Math.Max(1, bad);
             bool restOffen = AbbruchRegeln.RestNichtGestartet(gestoppt, outs.Select(o => o.State));
             complete &= !restOffen;
-            youmu.Say(restOffen ? $"Gestoppt – {ok} erledigt, der Rest wurde nicht gestartet." : bad == 0 ? $"Fertig – {ok} erledigt!" : $"{ok} erledigt, {bad} mit Fehler (Gründe im Bericht).", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
+            youmu.Say(restOffen ? $"Gestoppt – {ok} erledigt, der Rest wurde nicht gestartet." : bad == 0 && aus > 0 ? $"{ok} erledigt, {aus} übersprungen (Gründe im Bericht)." : bad == 0 ? $"Fertig – {ok} erledigt!" : $"{ok} erledigt, {bad} mit Fehler (Gründe im Bericht).", bad == 0 ? Mascot.Mood.Happy : Mascot.Mood.Worried);
             RefreshTaskStatus(); BuildTasks();
             var file = WriteFixReport(outs, complete);
             if (ReportDialog.Show(this, outs, complete, file)) StartScan();
             else ShowPage("results");
         });
+    }
+
+    /// Läuft ein Browser o. Ä., dessen Daten gelöscht werden sollen: fragen und auf Wunsch schließen. Sonst überspringt die Engine diese Punkte.
+    /// false = Fenster wurde inzwischen geschlossen, nicht weitermachen.
+    async Task<bool> ProgrammeSchliessen(List<string> fixIds)
+    {
+        var laufend = LaufendeProgramme.Laufend(fixIds);
+        if (laufend.Count == 0) return true;
+        var namen = string.Join(", ", laufend.Select(p => p.Name));
+        if (!NeonDialog.Ask(this, laufend.Count == 1 ? $"{namen} läuft noch" : "Programme laufen noch",
+            $"{namen}: Cache und Daten lassen sich nur löschen, wenn das Programm geschlossen ist.\n\nSoll ich jetzt schließen? Sichere vorher offene Eingaben und Downloads; offene Tabs können verloren gehen.\n\nBei »Überspringen« bleiben diese Daten liegen, alles andere wird erledigt.",
+            "Schließen", "Überspringen", Theme.Amber)) return true;
+        var offen = new List<string>();
+        Enabled = false; UseWaitCursor = true;
+        youmu.Say($"Schließe {namen} …", Mascot.Mood.Busy);
+        try { offen = await Task.Run(() => laufend.AsParallel().Where(p => !LaufendeProgramme.Schliessen(p.Prozess)).Select(p => p.Name).ToList()); }
+        catch (Exception ex) { Protokoll.Fehler("Programme schließen", ex); }
+        finally { if (!IsDisposed) { UseWaitCursor = false; Enabled = true; } }
+        if (IsDisposed) return false;
+        if (offen.Count > 0)
+            NeonDialog.Ask(this, "Noch offen", $"{string.Join(", ", offen)} ließ sich nicht schließen, vielleicht wartet dort eine Rückfrage.\n\nSchließe es jetzt selbst und klicke auf »Weiter«. Läuft es dann noch, werden diese Punkte übersprungen.", "Weiter", "Überspringen", Theme.Amber);
+        return true;
     }
 
     // ---------------------------------------------------------------- Bericht laden

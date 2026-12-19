@@ -1,5 +1,11 @@
 # Änderungen
 
+## 3.1.1 (19.12.2026)
+
+- Läuft ein Browser, Discord oder Spotify noch, fragt die App vor dem Aufräumen und schließt das Programm auf Wunsch.
+- Was wegen eines laufenden Programms nicht gelöscht wurde, steht im Bericht unter „Übersprungen“ statt „Erledigt“.
+- Die App schaltet die Speicherintegrität nicht mehr aus. Ist sie aus, rät sie zum Einschalten.
+
 ## 3.1.0 (18.12.2026)
 
 Sicherheit

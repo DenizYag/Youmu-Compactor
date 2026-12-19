@@ -52,7 +52,7 @@ function Get-FixExpectMs([string]$Id) {
         '^(move-|remove-oldcopy)' { return 120000 }
         '^(clean:|recycle-empty|dupes-recycle|installers-recycle|steam-dl-clean)' { return 20000 }
         '^restore-' { return 30000 }
-        '^(tweak|startup-|hvci-off|uac-|gamemode|gamedvr|hags-on|mouseaccel|faststart|cpu-max|powerplan|path-clean|dns-flush)' { return 1000 }
+        '^(tweak|startup-|uac-|gamemode|gamedvr|hags-on|mouseaccel|faststart|cpu-max|powerplan|path-clean|dns-flush)' { return 1000 }
         '^(svc-|task-off|guest-off|firewall-on|smb1-off|pua-on|wu-on|trim-on|defrag-task|hibernate-off|pagefile-auto|net-reset|chkdsk-fix)' { return 3000 }
         default { return 5000 }
     }
@@ -201,7 +201,7 @@ function Invoke-Clean([string]$Id) {
     if (-not $t) { throw "Unbekanntes Ziel $Id" }
     if ($t.proc) {
         $run = @(Get-Process -Name $t.proc -ErrorAction SilentlyContinue)
-        if ($run.Count) { return "Übersprungen: $($run[0].ProcessName) läuft noch – erst schließen, dann erneut ausführen." }
+        if ($run.Count) { $Sync.FixExtra.skip = $true; return "$($run[0].ProcessName) läuft noch, deshalb wurde nichts gelöscht. Erst schließen, dann erneut ausführen." }
     }
     $restart = @()
     if ($Id -eq 'wu-cache') { foreach ($s in 'wuauserv', 'bits', 'dosvc') { $sv = Get-Service $s -ErrorAction SilentlyContinue; if ($sv.Status -eq 'Running') { Stop-Service $s -Force -ErrorAction SilentlyContinue; $restart += $s } } }
@@ -404,15 +404,6 @@ function Invoke-Fix([string]$FixId) {
         'move-game' { return Move-GameFolder $arg }
         'move-item' { return Move-DataItem $arg }
         'uninstall-game' { return (Get-NichtZurueck (Remove-Game $arg)) }   # Name beginnt mit »uninstall«: Zeitlimit 20 Min in Invoke-Fixes
-        'hvci-off' {
-            $pol = Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard' 'HypervisorEnforcedCodeIntegrity'
-            if ($pol -in 1, 2) { throw 'Speicherintegrität wird per Richtlinie erzwungen (Gruppenrichtlinie/Firma) – hier nicht abschaltbar' }
-            $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity'
-            Set-RegTracked $k 'Enabled' 0 'DWord' 'Speicherintegrität'
-            Assert-RegValue $k 'Enabled' 0 'Speicherintegrität'
-            Set-FixInfo -Reboot
-            return 'Speicherintegrität aus – wirkt nach dem Neustart'
-        }
         'cpu-max-100' { powercfg /setacvalueindex scheme_current sub_processor PROCTHROTTLEMAX 100; powercfg /setdcvalueindex scheme_current sub_processor PROCTHROTTLEMAX 100; powercfg /setactive scheme_current; return (Get-NichtZurueck 'CPU darf wieder voll takten') }
         'svc-disable' { return Disable-BloatService $arg }
         'task-off' { return Disable-BloatTask $arg }
@@ -541,6 +532,7 @@ function Invoke-Fixes([string[]]$Ids) {
         }
         $x = $Sync.FixExtra; if ($null -eq $x) { $x = @{} }
         if ($st -eq 'ok' -and $x.reboot) { $st = 'reboot' }
+        if ($st -eq 'ok' -and $x.skip) { $st = 'skip'; $err = $msg }   # z. B. Browser lief noch: nichts getan, also nicht »erledigt«
         $res = [ordered]@{ ok = ($st -in 'ok', 'reboot'); msg = $(if ($st -in 'ok', 'reboot') { $msg } else { $err }) }
         if ($x.reboot) { $res.reboot = $true }
         if ($x.url -and $st -eq 'err') { $res.url = $x.url }
